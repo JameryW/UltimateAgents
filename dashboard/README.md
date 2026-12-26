@@ -217,6 +217,18 @@ terminal/command-center aesthetic:
   widens to 720px with an 18px title, 13px shortcut rows, clearer keycaps
   and 11.5px section labels; both scale down at `≤620px` without changing
   keyboard navigation, Escape dismissal or focus return.
+- **Color & motion layer for the operations shell**: extends the product
+  page's multi-hue direction into the terminal and sign-in surfaces. The main
+  panel gains slowly breathing blue/violet/teal ambient washes; the brand
+  wordmark shimmers through teal → cyan → ice → blue → teal; active tabs,
+  theme switches, mobile nav, command palette and More sheet use gradient
+  highlights. Overview cards get per-role radial tints (amber lead/review,
+  green dispatch, blue swarm) with colored hover elevation and active-stage
+  glow; the advisor card picks up a violet wash. The login aurora glows drift
+  slowly, its headline pans through a wider teal/cyan/violet/amber gradient,
+  the UA mark breathes, and the submit button gains a gradient + sheen sweep.
+  All animations and hover transforms are disabled under
+  `prefers-reduced-motion: reduce`.
 - The desktop visuals remain scoped to `≥1101px`; tablet and phone keep their
   existing compact grid rows, touch navigation and bottom-bar layout.
 

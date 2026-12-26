@@ -1687,3 +1687,162 @@
   .terminal-app .terminal-help-grid ul { gap: 8px; }
   .terminal-app .terminal-help-grid li { font-size: 12.5px; }
 }
+
+/* ══ Multi-hue accents + ambient motion for the operations shell ══════════ */
+.terminal-app {
+  --dash-teal: #83e98d;
+  --dash-cyan: #7ee7dd;
+  --dash-blue: #8fbcf4;
+  --dash-violet: #c2a8ff;
+  --dash-amber: #f2c47b;
+  --dash-rose: #f1a4ae;
+  --dash-ambient-teal: rgba(83, 217, 176, .10);
+  --dash-ambient-blue: rgba(112, 155, 255, .10);
+  --dash-ambient-violet: rgba(194, 155, 255, .09);
+}
+
+.terminal-app[data-theme="light"] {
+  --dash-teal: #0d7a63;
+  --dash-cyan: #0b7680;
+  --dash-blue: #1f5fa8;
+  --dash-violet: #6a46a8;
+  --dash-amber: #946012;
+  --dash-rose: #a33e50;
+  --dash-ambient-teal: rgba(24, 164, 136, .11);
+  --dash-ambient-blue: rgba(64, 108, 220, .09);
+  --dash-ambient-violet: rgba(139, 92, 246, .085);
+}
+
+.terminal-app[data-theme] .terminal-main-panel { isolation: isolate; }
+
+.terminal-app[data-theme] .terminal-main-panel::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(ellipse at 94% 2%, var(--dash-ambient-blue), transparent 34%),
+    radial-gradient(ellipse at 3% 84%, var(--dash-ambient-violet), transparent 36%),
+    radial-gradient(ellipse at 56% 68%, var(--dash-ambient-teal), transparent 38%);
+  pointer-events: none;
+  content: "";
+  animation: dash-ambient-breathe 14s ease-in-out infinite alternate;
+}
+
+.terminal-app[data-theme] .terminal-topbar {
+  background-image: linear-gradient(120deg, color-mix(in srgb, var(--dash-cyan) 4%, transparent), transparent 36%, color-mix(in srgb, var(--dash-violet) 4%, transparent));
+}
+
+.terminal-app[data-theme] .terminal-brand:not(.offline) strong {
+  background: linear-gradient(100deg, var(--dash-teal) 0%, var(--dash-cyan) 24%, #eafff1 42%, var(--dash-blue) 65%, var(--dash-teal) 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: uc-brand-shimmer 7s linear infinite;
+}
+
+.terminal-app[data-theme] .terminal-brand-mark {
+  background: linear-gradient(145deg, color-mix(in srgb, var(--dash-teal) 20%, transparent), color-mix(in srgb, var(--dash-cyan) 8%, transparent));
+  box-shadow: 0 0 18px color-mix(in srgb, var(--dash-cyan) 12%, transparent);
+}
+
+.terminal-app[data-theme] .terminal-tabs button.active {
+  border-color: color-mix(in srgb, var(--dash-cyan) 38%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--dash-teal) 15%, transparent), color-mix(in srgb, var(--dash-cyan) 7%, transparent));
+  box-shadow: 0 0 20px color-mix(in srgb, var(--dash-cyan) 11%, transparent);
+}
+
+.terminal-app[data-theme] .terminal-tabs button.active::after {
+  background: linear-gradient(90deg, transparent, var(--dash-teal), var(--dash-cyan), var(--dash-blue), transparent);
+}
+
+.terminal-app[data-theme] .terminal-tabs button:hover:not(.active) {
+  background: color-mix(in srgb, var(--dash-cyan) 7%, transparent);
+}
+
+.terminal-app[data-theme] .terminal-theme-option.is-active {
+  border-color: color-mix(in srgb, var(--dash-cyan) 40%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--dash-teal) 24%, transparent), color-mix(in srgb, var(--dash-blue) 14%, transparent));
+  color: var(--terminal-text);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--dash-cyan) 12%, transparent);
+}
+
+.terminal-app[data-theme] .terminal-theme-option.is-active > span { color: var(--dash-teal); }
+
+/* Command-center cards: per-role color wash + colored hover elevation. */
+.terminal-app[data-theme] .cc-card { --dash-card-accent: var(--cc-swarm); }
+.terminal-app[data-theme] .cc-card.lead,
+.terminal-app[data-theme] .cc-card.review { --dash-card-accent: var(--cc-lead); }
+.terminal-app[data-theme] .cc-card.dispatch { --dash-card-accent: var(--cc-dispatch); }
+.terminal-app[data-theme] .cc-card.swarm { --dash-card-accent: var(--cc-swarm); }
+
+.terminal-app[data-theme] .cc-card {
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--dash-card-accent) 8%, transparent), transparent 55%),
+    color-mix(in srgb, var(--terminal-surface) 88%, transparent);
+  transition: transform .2s ease, filter .2s ease, border-color .2s ease, box-shadow .2s ease;
+}
+
+.terminal-app[data-theme] .cc-card:hover {
+  box-shadow: 0 14px 30px color-mix(in srgb, var(--dash-card-accent) 17%, transparent);
+  filter: brightness(1.02);
+  transform: translateY(-3px);
+}
+
+.terminal-app[data-theme] .cc-advisor {
+  border-color: color-mix(in srgb, var(--cc-advisor) 24%, var(--terminal-border));
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--cc-advisor) 8%, transparent), transparent 52%),
+    color-mix(in srgb, var(--terminal-surface) 88%, transparent);
+}
+
+.terminal-app[data-theme] .cc-card.cc-stage-active {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--dash-card-accent) 30%, transparent), 0 12px 26px color-mix(in srgb, var(--dash-card-accent) 16%, transparent);
+}
+
+.terminal-app[data-theme] .terminal-mobile-nav button.active {
+  color: var(--terminal-text);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--dash-teal) 13%, transparent), color-mix(in srgb, var(--dash-blue) 7%, transparent));
+  box-shadow: inset 0 2px 0 var(--dash-cyan);
+}
+
+/* Overlays: violet/blue aura + gradient selection row. */
+.terminal-app[data-theme] .terminal-palette {
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--dash-violet) 9%, transparent), transparent 55%),
+    radial-gradient(ellipse at 0% 100%, color-mix(in srgb, var(--dash-blue) 7%, transparent), transparent 55%),
+    var(--terminal-surface);
+  box-shadow:
+    0 32px 90px -24px rgba(0, 0, 0, .85),
+    0 0 0 1px color-mix(in srgb, var(--dash-cyan) 18%, transparent),
+    0 0 70px color-mix(in srgb, var(--dash-blue) 11%, transparent);
+}
+
+.terminal-app[data-theme] .terminal-palette-item.is-active,
+.terminal-app[data-theme] .terminal-palette-item:hover {
+  border-color: color-mix(in srgb, var(--dash-cyan) 38%, transparent);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--dash-teal) 12%, transparent), color-mix(in srgb, var(--dash-blue) 8%, transparent));
+}
+
+.terminal-app[data-theme] .terminal-more-sheet {
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--dash-violet) 9%, transparent), transparent 55%),
+    radial-gradient(ellipse at 0% 100%, color-mix(in srgb, var(--dash-blue) 7%, transparent), transparent 55%),
+    var(--terminal-surface);
+  box-shadow: 0 -20px 56px rgba(0, 0, 0, .38), 0 0 46px color-mix(in srgb, var(--dash-cyan) 8%, transparent);
+}
+
+.terminal-app[data-theme] .terminal-more-item.is-active {
+  border-color: color-mix(in srgb, var(--dash-cyan) 46%, var(--terminal-border));
+  background: linear-gradient(110deg, color-mix(in srgb, var(--dash-teal) 11%, transparent), color-mix(in srgb, var(--dash-blue) 8%, transparent));
+}
+
+@keyframes dash-ambient-breathe {
+  from { opacity: .55; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-app[data-theme] .terminal-main-panel::before { animation: none; }
+  .terminal-app[data-theme] .cc-card:hover { transform: none; }
+}
