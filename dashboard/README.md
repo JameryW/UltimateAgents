@@ -28,6 +28,10 @@ Operations dashboard `#/dashboard`
 
 ![UltimateAgents product home with the real screenshot tour](../docs/screenshots/product-overview-tour.png)
 
+![UltimateAgents product home in the light editorial theme](../docs/screenshots/product-overview-light.png)
+
+![Light theme system map and execution loop](../docs/screenshots/product-overview-light-system-map.png)
+
 The `/` product page was refreshed with a tighter editorial rhythm and a
 real-screenshot tour directly below the hero and metrics:
 
@@ -74,9 +78,24 @@ real-screenshot tour directly below the hero and metrics:
   the last 11px labels were nudged up, and the footer gained a localised
   **Back to top** anchor. Sign-in gallery captures were regenerated with the
   new `UA` mark.
+- **Dark / light theme, dark by default**: the product header now carries an
+  explicit `☾ 暗色 / ☀ 亮色` segmented switch (localized to `Dark / Light` in
+  English) beside the language switch. It uses the shared `useTheme` hook and
+  `uc_dashboard_theme` key, so the choice persists across reloads and carries
+  between the product home, sign-in screen and operations dashboard. First
+  visits always start dark regardless of OS preference. The light theme is an
+  original warm-paper + teal editorial palette in `src/styles/homeTheme.css`:
+  pale grid/glow background, light glass topbar, deep-teal primary actions,
+  white runtime card, light capability/scenario cards with contrast-safe tone
+  hues, a light system map/workflow/replay/CTA and matching footer. The
+  screenshot tour deliberately remains a dark device showcase so the real
+  captures stay the focal point. On `≤700px` the header becomes two rows —
+  brand + language + theme switches on row one, scrollable navigation links on
+  row two — with tighter sizing at `≤370px` and a mark-only brand at `≤340px`.
 - Supporting CSS lives in `src/styles/productTour.css` and
-  `src/styles/homeRedesign.css` (loaded with the product route), keeping the
-  shared operations-shell styles isolated.
+  `src/styles/homeRedesign.css` (loaded with the product route), plus the
+  theme layer in `src/styles/homeTheme.css`, keeping the shared
+  operations-shell styles isolated.
 
 ## Operations dashboard polish
 

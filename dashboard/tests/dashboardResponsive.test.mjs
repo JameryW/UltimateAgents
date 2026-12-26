@@ -48,9 +48,10 @@ test("tablet and phone readability layer covers all data views and touch control
   assert.match(responsive, /\.terminal-app \.terminal-task-layout > \.card-hover:has\(\.stale-badge\)/);
 });
 
-test("light dashboard preference never leaks a light backdrop behind the dark product page", () => {
+test("product overview overscroll canvas follows its own theme", () => {
   const homeCss = readFileSync(new URL("../src/styles/homeRedesign.css", import.meta.url), "utf8");
-  assert.match(homeCss, /html\[data-theme="light"\] body:has\(\.home-page\)\s*\{\s*background:\s*#0b1117;/);
+  assert.match(homeCss, /body:has\(\.home-page\[data-theme="dark"\]\)\s*\{\s*background:\s*#0b1117;/);
+  assert.match(homeCss, /body:has\(\.home-page\[data-theme="light"\]\)\s*\{\s*background:\s*#f3f7f4;/);
 });
 
 test("tablet chrome keeps connection labels and command rail readable", () => {

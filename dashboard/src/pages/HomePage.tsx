@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getStoredToken } from "@/hooks/useAuth";
 import { useGrpcWeb } from "@/hooks/useGrpcWeb";
+import { useTheme } from "@/hooks/useTheme";
 import { AGENT_MODES } from "@/lib/agentKinds";
 import {
   PRODUCT_PAGE_COPY,
@@ -13,6 +14,7 @@ import {
 import { PRODUCT_SCREENSHOTS } from "@/lib/productShowcase";
 import { ProductTour } from "@/components/home/ProductTour";
 import "../styles/homeRedesign.css";
+import "../styles/homeTheme.css";
 import {
   cleanReplaySummary,
   fetchWorkflowReplays,
@@ -40,6 +42,11 @@ import {
 } from "@/lib/homeRuntime";
 
 const SHOWCASE_HREF = "#home-showcase";
+
+const PRODUCT_THEME_COPY = {
+  zh: { group: "界面主题", dark: "暗色", light: "亮色", darkTitle: "暗色主题", lightTitle: "亮色主题" },
+  en: { group: "Color theme", dark: "Dark", light: "Light", darkTitle: "Dark theme", lightTitle: "Light theme" },
+} as const;
 
 const NAV_SECTION_IDS = [
   "home-overview",
@@ -91,7 +98,9 @@ const initialRuntime: RuntimeSnapshot = {
 
 export default function HomePage() {
   const [language, setLanguage] = useState<ProductLanguage>(() => readStoredProductLanguage());
+  const { theme, setTheme } = useTheme();
   const copy = PRODUCT_PAGE_COPY[language];
+  const themeCopy = PRODUCT_THEME_COPY[language];
   const navSections = copy.navLabels.map((label, index) => ({ id: NAV_SECTION_IDS[index]!, label }));
   const workflow = copy.workflow.items;
   const systemLayers = copy.systemMap.layers;
@@ -390,7 +399,7 @@ export default function HomePage() {
   };
 
   return (
-    <main className="home-page" data-language={language}>
+    <main className="home-page" data-language={language} data-theme={theme}>
       <div className="home-grid-glow" aria-hidden="true" />
       <a className="home-skip-link" href="#home-content">
         {copy.skipLink}
@@ -434,6 +443,26 @@ export default function HomePage() {
                     {code === "zh" ? copy.languageZh : copy.languageEn}
                   </button>
                 ))}
+              </div>
+              <div className="home-theme-switch" role="group" aria-label={themeCopy.group}>
+                <button
+                  type="button"
+                  className={`home-theme-option ${theme === "dark" ? "is-active" : ""}`}
+                  aria-pressed={theme === "dark"}
+                  title={themeCopy.darkTitle}
+                  onClick={() => setTheme("dark")}
+                >
+                  <span aria-hidden="true">☾</span>{themeCopy.dark}
+                </button>
+                <button
+                  type="button"
+                  className={`home-theme-option ${theme === "light" ? "is-active" : ""}`}
+                  aria-pressed={theme === "light"}
+                  title={themeCopy.lightTitle}
+                  onClick={() => setTheme("light")}
+                >
+                  <span aria-hidden="true">☀</span>{themeCopy.light}
+                </button>
               </div>
             </div>
           </nav>

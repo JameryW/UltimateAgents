@@ -8,7 +8,7 @@
 
 UltimateAgents 是一个通用分布式 Agent 运行时，提供共享分层记忆，以及跨多个仓库的 Text、Semantic、AST 混合检索。同一套控制面同时承载软件交付、个人助理、研究与自动化任务。
 
-**在线预览：** [agents.jameryw.dev](https://agents.jameryw.dev/) · **运营 Dashboard：** [agents.jameryw.dev/#/dashboard](https://agents.jameryw.dev/#/dashboard)。产品首页提供完整中英文切换（默认中文，持久化 `中文 / EN` 开关）、真实功能截图导览、实时运行时卡片与工作流回放；运营 Dashboard 以 `UA` 品牌终端外壳呈现，暗色/亮色主题均可读化监控执行指挥台。
+**在线预览：** [agents.jameryw.dev](https://agents.jameryw.dev/) · **运营 Dashboard：** [agents.jameryw.dev/#/dashboard](https://agents.jameryw.dev/#/dashboard)。产品首页提供完整中英文切换（默认中文，持久化 `中文 / EN` 开关）、明确的暗色/亮色主题切换（默认暗色）、真实功能截图导览、实时运行时卡片与工作流回放；运营 Dashboard 以 `UA` 品牌终端外壳呈现，暗色/亮色主题均可读化监控执行指挥台。
 
 默认 Docker 应用由 Web Dashboard、Rust Gateway、NATS 和 Python Worker 组成。oh-my-pi（OMP）扩展作为可选的本机终端入口，通过 `run-omp.sh` 单独使用。Python Worker/Sandbox 默认使用 [xAI Grok Build](https://github.com/xai-org/grok-build) 编程 Agent（`grok`）执行子任务，也支持 Claude Code、Codex、OpenCode、oh-my-pi、MiMo Code 和本地 harness。Rust 核心负责索引、检索、记忆和调度，并向 Dashboard 和 API 消费者推送实时任务事件。
 
@@ -189,10 +189,13 @@ UC 和 MetaInfer 必须以相同绝对路径访问已分配的真实、独占 Gi
 
 ![UltimateAgents 产品首页：可交互的真实功能截图导览](docs/screenshots/product-overview-tour.png)
 
+![UltimateAgents 产品首页：亮色编辑风格主题](docs/screenshots/product-overview-light.png)
+
 - **实时运行时状态**：运行时卡片先探测 Dashboard API，再建立 gRPC-Web WatchTask 流，展示 Gateway 健康度、版本、已观察任务、事件流状态与快照时间；静态托管时不会虚报实时连接。
 - **真实产品实景导览**：首页展示五张来自真实运行界面的截图：实时点击定位、安全降级提示、操作员登录、统一登录错误反馈和执行指挥台。大图舞台与右侧「全部截图」导轨同步；箭头和导轨都能切换画面，点击舞台打开全尺寸 Lightbox（`←`/`→` 切换、`Esc` 关闭，并支持焦点锁定与恢复）。
 - **完整产品叙事**：四种 Agent 模式（编码、个人助理、研究、自动化）、六张能力卡片与实时决策工作室卡片、五层系统架构图、执行闭环、真实工作流回放时间线、四类应用场景和收尾行动入口。
 - **中英文切换**：默认中文；顶部 `中文 / EN` 开关会切换整个产品页的全部文字（含截图标题、说明、运行时与回放状态）。选择持久化在 `localStorage`（`uc_product_language`），同步更新页面标题与 `<html lang>`；中文使用无衬线字体栈，英文恢复原版 Georgia 衬线标题。开关固定在可滚动导航之外，平板和手机上也始终可见。
+- **暗色 / 亮色主题**：产品页顶栏在语言开关旁提供明确的 `☾ 暗色 / ☀ 亮色`（英文界面为 `Dark / Light`）分段开关。首次访问始终默认暗色，不受系统配色影响；选择持久化在 `uc_dashboard_theme`，并与登录页、运营 Dashboard 共享。亮色主题采用独立的暖白纸感 + 青绿编辑风格：浅色玻璃顶栏、白色运行时卡片、浅色能力/系统架构/回放/场景面板与深青绿主按钮；截图导览仍保留深色设备展示外观。手机端顶栏分为两行：第一行品牌 + 语言 + 主题开关，第二行可横向滚动的导航链接。
 - **可读性与响应式布局**：主容器 1240px，说明正文 11.5–16px，操作按钮 46px 高；桌面截图导轨宽 372px，在 `≤1120px` 折叠为横向滚动的缩略图条；Hero 在 `1040px` 以下切换为单列。卡片、架构图、工作流、回放与 CTA 按新字号重新配比，中英文共用同一套响应式布局约束。
 - **首页工作流回放**：通过 `GET /dashboard/api/workflows/replays` 从持久化的 `subtask_progress` 步骤事件重建最近执行，可直接拖动、播放和暂停，无需先打开运营面板；该端点与其它 Dashboard REST 读取接口共用鉴权，JetStream 历史不可用时回退到内存事件日志。
 
