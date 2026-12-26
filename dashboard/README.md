@@ -30,6 +30,8 @@ Operations dashboard `#/dashboard`
 
 ![UltimateAgents product home in the light editorial theme](../docs/screenshots/product-overview-light.png)
 
+![English product home in the light editorial theme](../docs/screenshots/product-overview-light-en.png)
+
 ![Light theme system map and execution loop](../docs/screenshots/product-overview-light-system-map.png)
 
 The `/` product page was refreshed with a tighter editorial rhythm and a
@@ -92,6 +94,9 @@ real-screenshot tour directly below the hero and metrics:
   captures stay the focal point. On `≤700px` the header becomes two rows —
   brand + language + theme switches on row one, scrollable navigation links on
   row two — with tighter sizing at `≤370px` and a mark-only brand at `≤340px`.
+  The brand lockup stays on one line and English desktop navigation uses a
+  12px gap so all eight links, the language switch and the theme switch fit at
+  1600px without clipping.
 - Supporting CSS lives in `src/styles/productTour.css` and
   `src/styles/homeRedesign.css` (loaded with the product route), plus the
   theme layer in `src/styles/homeTheme.css`, keeping the shared

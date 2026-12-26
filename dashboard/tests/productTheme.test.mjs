@@ -19,6 +19,9 @@ test("product overview exposes a localized dark/light switch wired to the shared
   assert.match(css, /\.home-page \.home-theme-switch \{/);
   assert.match(css, /\.home-page \.home-theme-option\.is-active \{ color: #07120f; background: var\(--home-mint\); \}/);
   assert.match(css, /\.home-page \.home-theme-option,\s*\.home-page \.home-language-option \{ white-space: nowrap; \}/);
+  assert.match(css, /\.home-page \.home-brand \{ flex: none; \}/);
+  assert.match(css, /\.home-page \.home-brand small \{ white-space: nowrap; \}/);
+  assert.match(css, /@media \(min-width: 701px\) \{\s*html\[lang="en"\] \.home-page \.home-nav-links \{ gap: 12px; \}/);
 });
 
 test("light product palette is an original light treatment with all major sections covered", () => {

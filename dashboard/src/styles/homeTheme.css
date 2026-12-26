@@ -44,6 +44,14 @@
 .home-page .home-theme-option.is-active { color: #07120f; background: var(--home-mint); }
 .home-page .home-theme-option:focus-visible { outline: 1px solid var(--home-mint); outline-offset: 2px; }
 
+/* Keep the brand lockup on one line and give the longer English labels room
+   for the added theme switch at desktop widths. */
+.home-page .home-brand { flex: none; }
+.home-page .home-brand small { white-space: nowrap; }
+@media (min-width: 701px) {
+  html[lang="en"] .home-page .home-nav-links { gap: 12px; }
+}
+
 /* ══ Light theme ═══════════════════════════════════════════════════════════ */
 .home-page[data-theme="light"] {
   --home-mint: #0d7660;
