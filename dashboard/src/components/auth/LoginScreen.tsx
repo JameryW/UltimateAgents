@@ -1,9 +1,12 @@
 import { useId, useState, type FormEvent } from "react";
+import type { Theme } from "@/lib/themePreference";
 import "../../styles/login.css";
 
 interface LoginScreenProps {
   onLogin: (username: string, password: string) => Promise<boolean>;
   loginError?: string | null;
+  theme?: Theme;
+  onSetTheme?: (theme: Theme) => void;
 }
 
 function UserIcon() {
@@ -30,7 +33,7 @@ function LockIcon() {
  * its own. The screen deliberately owns the full viewport (like the terminal
  * routes) so it does not depend on dashboard layout CSS having loaded.
  */
-export function LoginScreen({ onLogin, loginError }: LoginScreenProps) {
+export function LoginScreen({ onLogin, loginError, theme = "dark", onSetTheme }: LoginScreenProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -57,7 +60,7 @@ export function LoginScreen({ onLogin, loginError }: LoginScreenProps) {
   };
 
   return (
-    <div className="uc-login">
+    <div className="uc-login" data-theme={theme}>
       <div className="uc-login-atmosphere" aria-hidden="true">
         <span className="uc-login-glow uc-login-glow-a" />
         <span className="uc-login-glow uc-login-glow-b" />
@@ -71,6 +74,26 @@ export function LoginScreen({ onLogin, loginError }: LoginScreenProps) {
               <div>
                 <strong>ULTIMATE<span>AGENTS</span></strong>
                 <small>GENERAL AGENT RUNTIME</small>
+              </div>
+              <div className="uc-login-theme-switch" role="group" aria-label="界面主题">
+                <button
+                  type="button"
+                  className={theme === "dark" ? "is-active" : ""}
+                  aria-pressed={theme === "dark"}
+                  title="暗色主题"
+                  onClick={() => onSetTheme?.("dark")}
+                >
+                  <span aria-hidden="true">☾</span>暗色
+                </button>
+                <button
+                  type="button"
+                  className={theme === "light" ? "is-active" : ""}
+                  aria-pressed={theme === "light"}
+                  title="亮色主题"
+                  onClick={() => onSetTheme?.("light")}
+                >
+                  <span aria-hidden="true">☀</span>亮色
+                </button>
               </div>
             </div>
             <div className="uc-login-brandcopy">

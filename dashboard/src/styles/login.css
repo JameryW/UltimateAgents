@@ -895,3 +895,229 @@
   .uc-login-submit,
   .uc-login-reveal { transition: none; }
 }
+
+/* ══ Shared dark / light theme switch + light sign-in palette ═════════════ */
+.uc-login-theme-switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  margin-left: auto;
+  padding: 2px;
+  border: 1px solid var(--uc-login-line);
+  border-radius: 8px;
+  background: rgba(4, 12, 17, .35);
+}
+
+/* The brandline names/logo grid rule also targets every direct child <div>;
+   keep the segmented control as a horizontal inline-flex row. */
+.uc-login .uc-login-brandline > .uc-login-theme-switch {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 2px;
+}
+
+.uc-login-theme-switch button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--uc-login-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition: color .16s ease, background .16s ease, border-color .16s ease;
+}
+
+.uc-login-theme-switch button > span { font-size: 13px; line-height: 1; }
+.uc-login-theme-switch button:hover { color: var(--uc-login-text); background: rgba(131, 233, 141, .07); }
+.uc-login-theme-switch button.is-active {
+  border-color: rgba(131, 233, 141, .38);
+  background: linear-gradient(180deg, rgba(131, 233, 141, .16), rgba(131, 233, 141, .08));
+  color: #e9f4f2;
+}
+.uc-login-theme-switch button.is-active > span { color: var(--uc-login-mint); }
+
+.uc-login[data-theme="light"] {
+  --uc-login-bg: #eef3f3;
+  --uc-login-surface: #f8fbfb;
+  --uc-login-text: #172a30;
+  --uc-login-muted: #47636b;
+  --uc-login-dim: #607b83;
+  --uc-login-line: #c3d4d8;
+  --uc-login-line-soft: rgba(51, 86, 96, .17);
+  --uc-login-mint: #14784b;
+  --uc-login-blue: #166780;
+  --uc-login-amber: #8c5a12;
+  --uc-login-violet: #6f4b9e;
+  --uc-login-danger: #a13c34;
+  background:
+    radial-gradient(circle at 18% -12%, rgba(36, 155, 174, .14), transparent 42%),
+    radial-gradient(circle at 88% 110%, rgba(143, 120, 210, .12), transparent 44%),
+    var(--uc-login-bg);
+  color: var(--uc-login-text);
+}
+
+.uc-login[data-theme="light"] .uc-login-glow { opacity: .6; }
+.uc-login[data-theme="light"] .uc-login-glow-a { background: radial-gradient(circle, rgba(43, 158, 177, .16), transparent 66%); }
+.uc-login[data-theme="light"] .uc-login-glow-b { background: radial-gradient(circle, rgba(149, 121, 209, .13), transparent 66%); }
+.uc-login[data-theme="light"] .uc-login-gridlines {
+  background-image:
+    linear-gradient(rgba(33, 105, 124, .055) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(33, 105, 124, .055) 1px, transparent 1px);
+}
+
+.uc-login[data-theme="light"] .uc-login-shell {
+  border-color: rgba(42, 101, 113, .24);
+  background: var(--uc-login-surface);
+  box-shadow:
+    0 36px 86px rgba(34, 78, 89, .17),
+    0 0 0 1px rgba(255, 255, 255, .75) inset,
+    0 0 80px rgba(50, 165, 175, .08);
+}
+
+.uc-login[data-theme="light"] .uc-login-brand {
+  border-right-color: var(--uc-login-line);
+  background:
+    radial-gradient(ellipse at 0% 0%, rgba(54, 167, 178, .15), transparent 48%),
+    radial-gradient(ellipse at 100% 100%, rgba(147, 124, 212, .13), transparent 48%),
+    linear-gradient(155deg, #f8fcfc, #edf5f5 64%);
+}
+.uc-login[data-theme="light"] .uc-login-brand::before {
+  background-image:
+    linear-gradient(rgba(31, 113, 130, .06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(31, 113, 130, .06) 1px, transparent 1px);
+}
+.uc-login[data-theme="light"] .uc-login-mark {
+  border-color: rgba(20, 120, 75, .42);
+  background: linear-gradient(145deg, rgba(23, 133, 86, .13), rgba(30, 132, 154, .07));
+  color: var(--uc-login-mint);
+  box-shadow: 0 0 22px rgba(20, 120, 75, .08);
+}
+.uc-login[data-theme="light"] .uc-login-brandline strong { color: #152d33; }
+.uc-login[data-theme="light"] .uc-login-brandline strong span { color: var(--uc-login-mint); }
+.uc-login[data-theme="light"] .uc-login-brandline small { color: var(--uc-login-dim); }
+.uc-login[data-theme="light"] .uc-login-brandcopy h1 { color: #102a31; }
+.uc-login[data-theme="light"] .uc-login-brandcopy h1 em {
+  background: linear-gradient(100deg, #0f7069, #135f7e 55%, #6846a0);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.uc-login[data-theme="light"] .uc-login-brandcopy p { color: #4a666e; }
+.uc-login[data-theme="light"] .uc-login-features { border-top-color: var(--uc-login-line-soft); }
+.uc-login[data-theme="light"] .uc-login-features li { border-bottom-color: var(--uc-login-line-soft); }
+.uc-login[data-theme="light"] .uc-login-feature-no { color: var(--uc-login-dim); }
+.uc-login[data-theme="light"] .uc-login-features strong { color: #1c353a; }
+.uc-login[data-theme="light"] .uc-login-features small { color: #4e6a72; }
+.uc-login[data-theme="light"] .uc-login-features em {
+  border-color: rgba(22, 103, 128, .28);
+  background: rgba(255, 255, 255, .45);
+  color: var(--uc-login-blue);
+}
+.uc-login[data-theme="light"] .uc-login-features li:nth-child(2) em { border-color: rgba(20, 120, 75, .3); color: var(--uc-login-mint); }
+.uc-login[data-theme="light"] .uc-login-features li:nth-child(3) em { border-color: rgba(140, 90, 18, .3); color: var(--uc-login-amber); }
+.uc-login[data-theme="light"] .uc-login-brandfoot { color: #5a747c; }
+.uc-login[data-theme="light"] .uc-login-brandfoot i { color: #78949c; }
+.uc-login[data-theme="light"] .uc-login-brandfoot b { color: var(--uc-login-mint); }
+
+.uc-login[data-theme="light"] .uc-login-panel {
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(37, 141, 163, .07), transparent 44%),
+    linear-gradient(180deg, #fbfdfd, #f2f7f7);
+}
+.uc-login[data-theme="light"] .uc-login-panel-head { border-bottom-color: var(--uc-login-line-soft); }
+.uc-login[data-theme="light"] .uc-login-access { color: var(--uc-login-mint); }
+.uc-login[data-theme="light"] .uc-login-access i { background: var(--uc-login-mint); box-shadow: 0 0 9px rgba(20, 120, 75, .32); }
+.uc-login[data-theme="light"] .uc-login-panel-head small { color: var(--uc-login-dim); }
+.uc-login[data-theme="light"] .uc-login-panel h2 { color: #102a31; }
+.uc-login[data-theme="light"] .uc-login-sub { color: var(--uc-login-muted); }
+.uc-login[data-theme="light"] .uc-login-label { color: #29474e; }
+.uc-login[data-theme="light"] .uc-login-label small { color: var(--uc-login-dim); }
+.uc-login[data-theme="light"] .uc-login-icon { color: #54777f; }
+.uc-login[data-theme="light"] .uc-login-field input {
+  border-color: #b8cdd2;
+  background: #fff;
+  color: #142c32;
+  caret-color: var(--uc-login-blue);
+}
+.uc-login[data-theme="light"] .uc-login-field input::placeholder { color: #6e8a91; }
+.uc-login[data-theme="light"] .uc-login-field input:hover:not(:disabled) { border-color: #80a8b2; }
+.uc-login[data-theme="light"] .uc-login-field input:focus {
+  border-color: var(--uc-login-blue);
+  background: #fff;
+  box-shadow:
+    0 0 0 3px rgba(22, 103, 128, .14),
+    0 0 24px rgba(22, 103, 128, .08);
+}
+.uc-login[data-theme="light"] .uc-login-field input[aria-invalid="true"] { border-color: rgba(161, 60, 52, .68); }
+.uc-login[data-theme="light"] .uc-login-field input:-webkit-autofill,
+.uc-login[data-theme="light"] .uc-login-field input:-webkit-autofill:hover,
+.uc-login[data-theme="light"] .uc-login-field input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #142c32;
+  caret-color: var(--uc-login-blue);
+  box-shadow: 0 0 0 1000px #f4fafa inset;
+}
+.uc-login[data-theme="light"] .uc-login-reveal { color: #456972; }
+.uc-login[data-theme="light"] .uc-login-reveal:hover:not(:disabled) { background: rgba(22, 103, 128, .09); color: var(--uc-login-blue); }
+.uc-login[data-theme="light"] .uc-login-error {
+  border-color: rgba(161, 60, 52, .32);
+  border-left-color: #b84d42;
+  background: rgba(161, 60, 52, .07);
+  color: var(--uc-login-danger);
+}
+.uc-login[data-theme="light"] .uc-login-submit {
+  border-color: rgba(18, 110, 68, .62);
+  background: linear-gradient(180deg, #218b5c, #157048);
+  color: #f4fffa;
+  box-shadow: 0 10px 24px rgba(20, 110, 72, .18), inset 0 1px 0 rgba(255, 255, 255, .22);
+}
+.uc-login[data-theme="light"] .uc-login-submit:hover:not(:disabled) {
+  border-color: #0e693e;
+  box-shadow: 0 14px 28px rgba(20, 110, 72, .25), inset 0 1px 0 rgba(255, 255, 255, .26);
+  filter: brightness(1.05);
+}
+.uc-login[data-theme="light"] .uc-login-submit:disabled {
+  border-color: #c2d4d6;
+  background: #e3edef;
+  color: #68838a;
+  box-shadow: none;
+}
+.uc-login[data-theme="light"] .uc-login-note { color: #4b686f; }
+.uc-login[data-theme="light"] .uc-login-note span { color: var(--uc-login-amber); }
+.uc-login[data-theme="light"] .uc-login-panelfoot { color: #5d7a82; }
+.uc-login[data-theme="light"] .uc-login-panelfoot span:nth-child(2) { color: #496871; }
+.uc-login[data-theme="light"] .uc-login-caption { color: #5a7780; }
+.uc-login[data-theme="light"] .uc-login-caption i { color: #839da4; }
+.uc-login[data-theme="light"] button:focus-visible { outline-color: var(--uc-login-blue); }
+
+.uc-login[data-theme="light"] .uc-login-theme-switch { background: rgba(255, 255, 255, .55); }
+.uc-login[data-theme="light"] .uc-login-theme-switch button:hover { background: rgba(20, 120, 75, .07); }
+.uc-login[data-theme="light"] .uc-login-theme-switch button.is-active {
+  border-color: rgba(20, 120, 75, .32);
+  background: linear-gradient(180deg, #e6f4ed, #d7ece2);
+  color: #163d2e;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6);
+}
+.uc-login[data-theme="light"] .uc-login-theme-switch button.is-active > span { color: var(--uc-login-mint); }
+
+@media (max-width: 480px) {
+  .uc-login-theme-switch { height: 30px; padding: 2px; gap: 1px; border-radius: 7px; }
+  .uc-login .uc-login-brandline > .uc-login-theme-switch { gap: 1px; }
+  .uc-login-theme-switch button { height: 24px; gap: 3px; padding: 0 6px; border-radius: 5px; font-size: 10px; }
+  .uc-login-theme-switch button > span { font-size: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uc-login-theme-switch button { transition: none; }
+}

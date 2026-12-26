@@ -387,7 +387,7 @@ function App() {
 
   if (!auth.isAuthenticated && !auth.connectionError) {
     return (
-      <LoginScreen onLogin={auth.login} loginError={auth.loginError} />
+      <LoginScreen onLogin={auth.login} loginError={auth.loginError} theme={theme} onSetTheme={setTheme} />
     );
   }
 

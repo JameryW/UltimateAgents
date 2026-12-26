@@ -164,6 +164,13 @@ terminal/command-center aesthetic:
   inputs, 49px inputs and submit button, 12px error copy and 11.5px security
   note. Responsive refinements at 1160px, 880px and 480px keep the form within
   a 390×844 phone viewport and preserve the compact mobile brand header.
+  The brandline now also carries the same explicit `☾ 暗色 / ☀ 亮色` switch
+  (`aria-pressed`, 11px labels / compact 10px on phones): a first visit shows
+  the dark sign-in surface even when the OS prefers light; an explicit choice
+  persists under `uc_dashboard_theme` and carries straight into the dashboard
+  after login. The light sign-in palette is complete — pale gridded brand
+  panel, white fields, deep-green primary button, accessible ink and teal /
+  violet gradient headline — rather than a simple inversion.
 - **Command palette & keyboard help**: `Ctrl/⌘ K` opens a 640px rounded dialog
   over an 8px-blurred backdrop with a 56px / 15.5px search field, 13.5px
   command rows with 11.5px hints and a 11.5px footer. The `?` help sheet
@@ -198,6 +205,8 @@ terminal/command-center aesthetic:
 ![Phone More views sheet with seven secondary destinations](../docs/screenshots/dashboard-mobile-more.png)
 
 ![Polished operator sign-in screen with larger typography and form controls](../docs/screenshots/dashboard-login.png)
+
+![Polished operator sign-in screen in the light theme](../docs/screenshots/dashboard-login-light.png)
 
 ![Polished Ctrl/Command-K command palette](../docs/screenshots/dashboard-command-palette.png)
 
