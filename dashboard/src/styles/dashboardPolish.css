@@ -1535,3 +1535,155 @@
     0 0 0 3px color-mix(in srgb, var(--terminal-blue) 15%, transparent),
     0 0 20px color-mix(in srgb, var(--terminal-blue) 8%, transparent);
 }
+
+/* ══ Command palette (Ctrl/⌘ K) & keyboard help (?) ═══════════════════════ */
+.terminal-app .terminal-palette-backdrop {
+  padding: 11vh 16px 16px;
+  background: rgba(2, 6, 10, .68);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.terminal-app .terminal-palette {
+  width: min(640px, 100%);
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--terminal-green) 30%, var(--terminal-border));
+  border-radius: 16px;
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--terminal-green) 5%, transparent), transparent 55%),
+    var(--terminal-surface);
+  box-shadow:
+    0 32px 90px -24px rgba(0, 0, 0, .85),
+    0 0 0 1px color-mix(in srgb, var(--terminal-green) 11%, transparent),
+    0 0 60px color-mix(in srgb, var(--terminal-blue) 7%, transparent);
+}
+
+.terminal-app .terminal-palette-input {
+  height: 56px;
+  padding: 0 20px;
+  border-bottom-color: var(--terminal-border);
+  color: var(--terminal-text);
+  font-size: 15.5px;
+}
+
+.terminal-app .terminal-palette-input::placeholder { color: var(--terminal-muted); }
+
+.terminal-app .terminal-palette-list {
+  max-height: 50vh;
+  padding: 8px;
+}
+
+.terminal-app .terminal-palette-item {
+  gap: 18px;
+  margin: 2px 0;
+  padding: 12px 14px;
+  border-radius: 9px;
+  color: var(--terminal-muted);
+  font-size: 13.5px;
+  line-height: 1.4;
+  transition: color .14s ease, background .14s ease, border-color .14s ease;
+}
+
+.terminal-app .terminal-palette-item small {
+  color: var(--terminal-dim);
+  font-size: 11.5px;
+  letter-spacing: .01em;
+  white-space: nowrap;
+}
+
+.terminal-app .terminal-palette-item.is-active,
+.terminal-app .terminal-palette-item:hover { color: var(--terminal-text); }
+
+.terminal-app .terminal-palette-item.is-active small,
+.terminal-app .terminal-palette-item:hover small { color: var(--terminal-muted); }
+
+.terminal-app .terminal-palette-empty {
+  padding: 28px 18px;
+  color: var(--terminal-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.terminal-app .terminal-palette-foot {
+  padding: 11px 18px;
+  border-top-color: var(--terminal-border);
+  background: color-mix(in srgb, var(--terminal-text) 2.5%, transparent);
+  color: var(--terminal-muted);
+  font-size: 11.5px;
+  letter-spacing: .015em;
+}
+
+.terminal-app .terminal-help-panel { width: min(720px, 100%); padding-bottom: 0; }
+
+.terminal-app .terminal-help-head {
+  align-items: center;
+  gap: 14px;
+  padding: 18px 22px 14px;
+}
+
+.terminal-app .terminal-help-head strong {
+  color: var(--terminal-text);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+
+.terminal-app .terminal-help-head small {
+  color: var(--terminal-muted);
+  font-size: 11.5px;
+  letter-spacing: .015em;
+}
+
+.terminal-app .terminal-help-grid {
+  gap: 8px 28px;
+  padding: 17px 22px 11px;
+}
+
+.terminal-app .terminal-help-grid h3 {
+  margin-bottom: 10px;
+  color: var(--terminal-blue);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .1em;
+}
+
+.terminal-app .terminal-help-grid ul { gap: 10px; }
+
+.terminal-app .terminal-help-grid li {
+  gap: 8px;
+  color: var(--terminal-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.terminal-app .terminal-help-grid li span { color: var(--terminal-muted); }
+
+.terminal-app .terminal-help-grid kbd {
+  min-width: 30px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: center;
+}
+
+.terminal-app .terminal-help-grid li kbd + kbd { margin-left: -4px; }
+
+.terminal-app .terminal-palette .terminal-palette-foot { font-size: 11px; }
+
+@media (max-width: 620px) {
+  .terminal-app .terminal-palette-backdrop { padding: 7vh 10px 10px; }
+  .terminal-app .terminal-palette { border-radius: 14px; }
+  .terminal-app .terminal-palette-input { height: 52px; padding: 0 16px; font-size: 14.5px; }
+  .terminal-app .terminal-palette-list { padding: 6px; }
+  .terminal-app .terminal-palette-item { gap: 10px; padding: 11px 12px; font-size: 13px; }
+  .terminal-app .terminal-palette-item small { font-size: 10.5px; }
+  .terminal-app .terminal-palette-foot { padding: 10px 15px; font-size: 11px; }
+  .terminal-app .terminal-help-head { padding: 16px 16px 12px; }
+  .terminal-app .terminal-help-head strong { font-size: 17px; }
+  .terminal-app .terminal-help-head small { font-size: 10.5px; }
+  .terminal-app .terminal-help-grid { gap: 14px; padding: 15px 16px 10px; }
+  .terminal-app .terminal-help-grid h3 { margin-bottom: 8px; font-size: 11px; }
+  .terminal-app .terminal-help-grid ul { gap: 8px; }
+  .terminal-app .terminal-help-grid li { font-size: 12.5px; }
+}

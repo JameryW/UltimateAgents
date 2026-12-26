@@ -761,3 +761,137 @@
     transition: none;
   }
 }
+
+/* ══ Readability & visual refinement ══════════════════════════════════════
+   Raise the operator sign-in surface from 7–10px micro labels to a readable
+   10–14px scale, enlarge the stage and form controls, and soften the card
+   corners/shadows while keeping the dark command-center atmosphere. */
+
+.uc-login-stage { width: min(1080px, 100%); gap: 15px; }
+
+.uc-login-shell {
+  width: 100%;
+  min-height: 610px;
+  border-color: color-mix(in srgb, var(--uc-login-blue) 18%, var(--uc-login-line));
+  border-radius: 14px;
+  box-shadow:
+    0 42px 100px rgba(0, 0, 0, .55),
+    0 0 0 1px rgba(255, 255, 255, .025) inset,
+    0 0 100px rgba(121, 215, 242, .045);
+}
+
+.uc-login-brand { padding: 39px 39px 28px; }
+.uc-login-panel { padding: 34px 37px 26px; }
+
+.uc-login-brand::after { left: 39px; width: 124px; }
+
+.uc-login-brandline { gap: 12px; }
+.uc-login-mark { width: 39px; height: 39px; border-radius: 8px; font-size: 12px; }
+.uc-login-brandline > div { gap: 4px; }
+.uc-login-brandline strong { font-size: 14px; letter-spacing: .13em; }
+.uc-login-brandline small { font-size: 10px; letter-spacing: .15em; }
+
+.uc-login-brandcopy { margin-top: 52px; }
+.uc-login-kicker { gap: 8px; font-size: 11px; letter-spacing: .14em; }
+.uc-login-kicker i { width: 18px; }
+.uc-login-brandcopy h1 { margin: 15px 0 14px; font-size: 35px; line-height: 1.32; letter-spacing: -.045em; }
+.uc-login-brandcopy p { max-width: 430px; color: #9fb7ba; font-size: 13px; line-height: 1.82; }
+
+.uc-login-features { margin-top: 33px; }
+.uc-login-features li { gap: 14px; padding: 12px 0; }
+.uc-login-feature-no { font-size: 11px; letter-spacing: .06em; }
+.uc-login-features li > div { gap: 4px; }
+.uc-login-features strong { color: #e2efed; font-size: 13px; }
+.uc-login-features small { overflow: visible; color: #82a0a7; font-size: 11.5px; line-height: 1.4; white-space: normal; }
+.uc-login-features em { padding: 3px 8px; border-radius: 5px; font-size: 10px; letter-spacing: .05em; }
+.uc-login-brandfoot { gap: 8px; padding-top: 23px; color: #74949d; font-size: 10.5px; letter-spacing: .08em; }
+.uc-login-brandfoot i { color: #62828d; }
+
+.uc-login-panel-head { padding-bottom: 16px; }
+.uc-login-access { gap: 8px; font-size: 11px; letter-spacing: .13em; }
+.uc-login-panel-head small { font-size: 10px; letter-spacing: .12em; }
+.uc-login-panel h2 { margin: 27px 0 8px; font-size: 30px; font-weight: 600; letter-spacing: -.03em; }
+.uc-login-sub { margin-bottom: 27px; font-size: 13px; line-height: 1.65; }
+
+.uc-login-label { margin-bottom: 7px; color: #d0e2e1; font-size: 12.5px; letter-spacing: .015em; }
+.uc-login-label small { font-size: 10px; letter-spacing: .11em; }
+.uc-login-field { margin-bottom: 17px; }
+.uc-login-icon { left: 14px; width: 18px; height: 18px; color: #7c9ca4; }
+.uc-login-icon svg { width: 17px; height: 17px; }
+
+.uc-login-field input {
+  height: 49px;
+  padding: 0 14px 0 42px;
+  border-color: #2a4350;
+  border-radius: 8px;
+  background: rgba(3, 10, 15, .75);
+  font-size: 14px;
+  letter-spacing: .01em;
+}
+.uc-login-field.has-action input { padding-right: 62px; }
+.uc-login-field input::placeholder { color: #64818b; }
+.uc-login-field input:focus {
+  border-color: rgba(121, 215, 242, .8);
+  box-shadow:
+    0 0 0 3px rgba(121, 215, 242, .14),
+    0 0 24px rgba(121, 215, 242, .08);
+}
+
+.uc-login-reveal { right: 6px; height: 36px; padding: 0 10px; border-radius: 5px; color: #90aeb7; font-size: 11.5px; }
+
+.uc-login-error { gap: 9px; margin-bottom: 15px; padding: 11px 12px; border-radius: 7px; font-size: 12px; line-height: 1.6; }
+.uc-login-error > span { width: 16px; height: 16px; font-size: 10px; }
+
+.uc-login-submit { gap: 10px; height: 49px; margin-top: 4px; border-radius: 8px; font-size: 14px; letter-spacing: .025em; }
+.uc-login-submit > span { font-size: 17px; }
+.uc-login-spinner { width: 13px; height: 13px; }
+.uc-login-note { gap: 7px; margin-top: 18px; color: #7f9da6; font-size: 11.5px; line-height: 1.65; }
+.uc-login-note span { color: #e5bd68; }
+.uc-login-panelfoot { gap: 10px; padding-top: 24px; color: #74929c; font-size: 10px; letter-spacing: .065em; }
+.uc-login-panelfoot span:nth-child(2) { color: #8baab3; }
+.uc-login-caption { margin-top: 2px; color: #6c8c96; font-size: 10px; letter-spacing: .075em; }
+
+@media (min-width: 881px) and (max-width: 1160px) {
+  .uc-login { padding-left: 20px; padding-right: 20px; }
+  .uc-login-brand { padding: 30px 30px 24px; }
+  .uc-login-brand::after { left: 30px; }
+  .uc-login-panel { padding: 28px 28px 23px; }
+  .uc-login-brandcopy h1 { font-size: 31px; }
+  .uc-login-brandcopy p { font-size: 12.5px; }
+  .uc-login-features { margin-top: 25px; }
+  .uc-login-features li { padding: 10px 0; }
+  .uc-login-panel h2 { font-size: 27px; margin-top: 22px; }
+}
+
+@media (max-width: 880px) {
+  .uc-login { padding: 22px 16px 18px; }
+  .uc-login-stage { width: min(500px, 100%); gap: 12px; }
+  .uc-login-shell { width: 100%; min-height: 0; border-radius: 14px; }
+  .uc-login-brand { padding: 21px 25px 19px; }
+  .uc-login-brand::after { left: 25px; }
+  .uc-login-panel { padding: 25px 25px 22px; }
+  .uc-login-panel h2 { margin-top: 22px; font-size: 27px; }
+  .uc-login-sub { margin-bottom: 23px; font-size: 13px; }
+  .uc-login-note { font-size: 11.5px; }
+}
+
+@media (max-width: 480px) {
+  .uc-login { padding: 14px 10px 12px; }
+  .uc-login-brand { padding: 17px 19px 16px; }
+  .uc-login-brand::after { left: 19px; }
+  .uc-login-panel { padding: 22px 19px 18px; }
+  .uc-login-panel h2 { margin-top: 19px; font-size: 25px; }
+  .uc-login-sub { margin-bottom: 21px; font-size: 12.5px; }
+  .uc-login-label { font-size: 12px; }
+  .uc-login-field input { height: 48px; font-size: 13.5px; }
+  .uc-login-submit { height: 48px; font-size: 13.5px; }
+  .uc-login-note { margin-top: 15px; font-size: 11px; }
+  .uc-login-panelfoot { margin-top: 0; padding-top: 20px; font-size: 9.5px; letter-spacing: .045em; }
+  .uc-login-caption { font-size: 9px; letter-spacing: .035em; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .uc-login-field input,
+  .uc-login-submit,
+  .uc-login-reveal { transition: none; }
+}

@@ -156,6 +156,20 @@ terminal/command-center aesthetic:
   to More), closes via backdrop/Escape/selection, updates the URL hash, and
   respects reduced motion; tablet centers it as a floating dialog. Inputs
   across the dashboard also get a soft blue focus ring for keyboard feedback.
+- **Operator sign-in readability**: the login stage grows to a 1080×610px
+  shell with 14px rounded corners and deeper ambient shadow. Brand hierarchy
+  rises from micro type to 14px wordmark / 10px subline, 11px kicker, a 35px
+  headline, 13px supporting copy and 13px / 11.5px / 10px feature rows.
+  The form panel uses a 30px heading, 13px subtitle, 12.5px labels, 14px
+  inputs, 49px inputs and submit button, 12px error copy and 11.5px security
+  note. Responsive refinements at 1160px, 880px and 480px keep the form within
+  a 390×844 phone viewport and preserve the compact mobile brand header.
+- **Command palette & keyboard help**: `Ctrl/⌘ K` opens a 640px rounded dialog
+  over an 8px-blurred backdrop with a 56px / 15.5px search field, 13.5px
+  command rows with 11.5px hints and a 11.5px footer. The `?` help sheet
+  widens to 720px with an 18px title, 13px shortcut rows, clearer keycaps
+  and 11.5px section labels; both scale down at `≤620px` without changing
+  keyboard navigation, Escape dismissal or focus return.
 - The desktop visuals remain scoped to `≥1101px`; tablet and phone keep their
   existing compact grid rows, touch navigation and bottom-bar layout.
 
@@ -182,6 +196,12 @@ terminal/command-center aesthetic:
 ![Optimized phone-sized command center in the light theme](../docs/screenshots/dashboard-mobile-light.png)
 
 ![Phone More views sheet with seven secondary destinations](../docs/screenshots/dashboard-mobile-more.png)
+
+![Polished operator sign-in screen with larger typography and form controls](../docs/screenshots/dashboard-login.png)
+
+![Polished Ctrl/Command-K command palette](../docs/screenshots/dashboard-command-palette.png)
+
+![Polished keyboard shortcut help sheet](../docs/screenshots/dashboard-keyboard-help.png)
 
 ## Realtime decision studio
 
