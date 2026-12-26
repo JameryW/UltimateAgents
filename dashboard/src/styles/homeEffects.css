@@ -1,0 +1,441 @@
+/* Product overview — richer color accents + motion layer --------------------
+   Loaded after homeTheme.css. Adds a multi-hue editorial palette (teal, cyan,
+   cobalt, violet, amber, rose) and restrained ambient motion while keeping
+   every text contrast and the reduced-motion contract intact. */
+
+.home-page {
+  --home-accent-teal: #83e9bd;
+  --home-accent-cyan: #7ee7dd;
+  --home-accent-blue: #8fbcf4;
+  --home-accent-violet: #c2a8ff;
+  --home-accent-amber: #f2c47b;
+  --home-accent-rose: #f1a4ae;
+  --home-heading-gradient: linear-gradient(100deg, #8bf0cc 0%, #7ee7dd 38%, #b7a6ff 100%);
+  --home-cta-gradient: linear-gradient(120deg, #a4f9db, #7fe3bf 48%, #8bd9e8);
+  --home-cta-gradient-hover: linear-gradient(120deg, #b8ffe5, #8df0cb 48%, #a1e7f2);
+  --home-cta-ink: #07120f;
+  --home-switch-active-bg: linear-gradient(135deg, #a4f9db, #7ee7dd);
+  --home-switch-active-ink: #07120f;
+  --home-ambient-teal: rgba(83, 217, 176, .13);
+  --home-ambient-blue: rgba(112, 132, 255, .12);
+  --home-ambient-violet: rgba(194, 168, 255, .11);
+  --home-ambient-amber: rgba(240, 163, 94, .09);
+  --home-ambient-rose: rgba(241, 164, 174, .08);
+  --home-scenario-1: #83e9bd;
+  --home-scenario-2: #8fbcf4;
+  --home-scenario-3: #f2c47b;
+  --home-scenario-4: #c2a8ff;
+  overflow-x: clip;
+}
+
+.home-page[data-theme="light"] {
+  --home-accent-teal: #0d7a63;
+  --home-accent-cyan: #0b7680;
+  --home-accent-blue: #1f5fa8;
+  --home-accent-violet: #6a46a8;
+  --home-accent-amber: #946012;
+  --home-accent-rose: #a33e50;
+  --home-heading-gradient: linear-gradient(100deg, #0b7a63 0%, #0f6f8d 42%, #6a46b8 100%);
+  --home-cta-gradient: linear-gradient(120deg, #0e8068, #0b6f8a 55%, #2459a6);
+  --home-cta-gradient-hover: linear-gradient(120deg, #109174, #0d7a99 55%, #2c63b3);
+  --home-cta-ink: #f5fffb;
+  --home-switch-active-bg: linear-gradient(135deg, #0e8068, #176b9a);
+  --home-switch-active-ink: #f5fffb;
+  --home-ambient-teal: rgba(24, 164, 136, .16);
+  --home-ambient-blue: rgba(64, 108, 220, .13);
+  --home-ambient-violet: rgba(139, 92, 246, .12);
+  --home-ambient-amber: rgba(240, 166, 70, .13);
+  --home-ambient-rose: rgba(230, 100, 140, .10);
+  --home-scenario-1: #0d8a70;
+  --home-scenario-2: #2563a6;
+  --home-scenario-3: #9a5f0e;
+  --home-scenario-4: #6a46a8;
+}
+
+/* Gradient display accents ------------------------------------------------- */
+.home-page[data-theme] .home-hero h1 em,
+.home-page[data-theme] .home-section h2 em,
+.home-page[data-theme] .home-system-map-heading h3 em,
+.home-page[data-theme] .home-final-cta h2 em {
+  background: var(--home-heading-gradient);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: home-gradient-pan 9s ease-in-out infinite alternate;
+}
+
+.home-page[data-theme] .home-section-kicker,
+.home-page[data-theme] .home-eyebrow {
+  background: var(--home-heading-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.home-page[data-theme] .home-section-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.home-page[data-theme] .home-section-kicker::before {
+  width: 18px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--home-heading-gradient);
+  content: "";
+}
+
+.home-page[data-theme] .home-scroll-progress {
+  background: linear-gradient(90deg, var(--home-accent-teal), var(--home-accent-blue) 55%, var(--home-accent-violet));
+}
+
+.home-page[data-theme] .home-nav-link::after {
+  background: linear-gradient(90deg, transparent, var(--home-accent-teal), var(--home-accent-blue), transparent);
+}
+
+.home-page[data-theme] .home-language-option.is-active,
+.home-page[data-theme] .home-theme-option.is-active {
+  background: var(--home-switch-active-bg);
+  color: var(--home-switch-active-ink);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--home-accent-teal) 28%, transparent);
+}
+
+/* Ambient color washes ----------------------------------------------------- */
+.home-page[data-theme] .home-grid-glow {
+  background:
+    radial-gradient(circle at 35% 30%, var(--home-ambient-teal), transparent 58%),
+    radial-gradient(circle at 70% 70%, var(--home-ambient-violet), transparent 58%);
+  animation: home-orb-breathe 10s ease-in-out infinite alternate;
+}
+
+.home-page[data-theme] .home-section {
+  position: relative;
+  isolation: isolate;
+}
+
+.home-page[data-theme] .home-section::before {
+  position: absolute;
+  z-index: -1;
+  width: 480px;
+  height: 360px;
+  border-radius: 50%;
+  filter: blur(72px);
+  opacity: .85;
+  pointer-events: none;
+  content: "";
+  animation: home-blob-float 13s ease-in-out infinite alternate;
+}
+
+.home-page[data-theme] #home-showcase::before {
+  top: 60px;
+  right: 2%;
+  background: radial-gradient(circle, var(--home-ambient-blue), transparent 68%);
+}
+
+.home-page[data-theme] #home-agent-modes::before {
+  top: 120px;
+  left: -2%;
+  width: 420px;
+  height: 320px;
+  background: radial-gradient(circle, var(--home-ambient-teal), transparent 68%);
+  animation-delay: -3s;
+}
+
+.home-page[data-theme] #home-capabilities::before {
+  top: 80px;
+  right: -2%;
+  width: 520px;
+  height: 380px;
+  background: radial-gradient(circle, var(--home-ambient-violet), transparent 68%);
+  animation-delay: -6s;
+}
+
+.home-page[data-theme] #home-workflow::before {
+  top: 100px;
+  left: 6%;
+  width: 460px;
+  height: 320px;
+  background: radial-gradient(circle, var(--home-ambient-amber), transparent 68%);
+  animation-delay: -2s;
+}
+
+.home-page[data-theme] #home-replay::before {
+  top: 100px;
+  right: 0;
+  width: 500px;
+  height: 360px;
+  background: radial-gradient(circle, var(--home-ambient-teal), transparent 68%);
+  animation-delay: -5s;
+}
+
+.home-page[data-theme] #home-scenarios::before {
+  top: 100px;
+  left: 0;
+  width: 480px;
+  height: 340px;
+  background: radial-gradient(circle, var(--home-ambient-rose), transparent 68%);
+  animation-delay: -8s;
+}
+
+/* Metrics: one hue per number ---------------------------------------------- */
+.home-page[data-theme] .home-metrics div:nth-child(1) strong { color: var(--home-accent-teal); }
+.home-page[data-theme] .home-metrics div:nth-child(2) strong { color: var(--home-accent-blue); }
+.home-page[data-theme] .home-metrics div:nth-child(3) strong { color: var(--home-accent-violet); }
+.home-page[data-theme] .home-metrics div:nth-child(4) strong { color: var(--home-accent-amber); }
+
+.home-page[data-theme] .home-showcase-meta span:nth-child(2) {
+  border-color: color-mix(in srgb, var(--home-accent-blue) 32%, transparent);
+  background: color-mix(in srgb, var(--home-accent-blue) 8%, transparent);
+  color: var(--home-accent-blue);
+}
+
+.home-page[data-theme] .home-showcase-meta span:nth-child(3) {
+  border-color: color-mix(in srgb, var(--home-accent-violet) 32%, transparent);
+  background: color-mix(in srgb, var(--home-accent-violet) 8%, transparent);
+  color: var(--home-accent-violet);
+}
+
+/* Primary buttons: animated gradient + sheen ------------------------------- */
+.home-page[data-theme] .home-button-primary {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  border-color: color-mix(in srgb, var(--home-accent-teal) 78%, transparent);
+  background: var(--home-cta-gradient);
+  background-size: 180% 100%;
+  color: var(--home-cta-ink);
+  transition: background-position .35s ease, box-shadow .25s ease, transform .2s ease;
+}
+
+.home-page[data-theme] .home-button-primary:hover {
+  background: var(--home-cta-gradient-hover);
+  background-size: 180% 100%;
+  background-position: 100% 0;
+  box-shadow: 0 16px 34px color-mix(in srgb, var(--home-accent-teal) 26%, transparent);
+  transform: translateY(-1px);
+}
+
+.home-page[data-theme] .home-button-primary:active { transform: translateY(0); }
+
+.home-page[data-theme] .home-button::after {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, .38) 45%, transparent 65%);
+  pointer-events: none;
+  content: "";
+  transform: translateX(-120%);
+  transition: transform .55s ease;
+}
+
+.home-page[data-theme] .home-button:hover::after { transform: translateX(120%); }
+.home-page[data-theme] .home-button > * { position: relative; z-index: 1; }
+
+/* Runtime card: flowing top light ------------------------------------------ */
+.home-page[data-theme] .home-runtime-card::before {
+  background: linear-gradient(90deg, transparent, var(--home-accent-teal), var(--home-accent-blue), var(--home-accent-violet), transparent);
+  background-size: 220% 100%;
+  opacity: .9;
+  animation: home-line-flow 5s linear infinite;
+}
+
+.home-page[data-theme] .home-eyebrow-dot { animation: home-dot-pulse 2.8s ease-out infinite; }
+.home-page[data-theme] .home-status-dot-live { animation: home-live-pulse 2.4s ease-out infinite; }
+
+/* Capability cards: tone-tinted surfaces + colored hover lift -------------- */
+.home-page[data-theme="light"] .home-capability-card:not(.home-capability-realtime),
+.home-page[data-theme="light"] .home-agent-mode-grid .home-capability-card:not(.home-capability-realtime) {
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, currentColor 11%, transparent), transparent 55%),
+    linear-gradient(160deg, rgba(255, 255, 255, .96), rgba(239, 247, 243, .88));
+}
+
+.home-page[data-theme="light"] .home-capability-card:not(.home-capability-realtime):hover,
+.home-page[data-theme="light"] .home-agent-mode-grid .home-capability-card:not(.home-capability-realtime):hover {
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, currentColor 17%, transparent), transparent 58%),
+    linear-gradient(160deg, #fff, #edf7f2);
+  box-shadow: 0 20px 44px color-mix(in srgb, currentColor 16%, transparent), inset 0 1px 0 #fff;
+  transform: translateY(-4px) scale(1.006);
+}
+
+.home-page[data-theme="dark"] .home-capability-card:not(.home-capability-realtime) {
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, currentColor 9%, transparent), transparent 55%),
+    linear-gradient(160deg, rgba(20, 30, 37, .86), rgba(14, 21, 27, .78));
+}
+
+.home-page[data-theme="dark"] .home-capability-card:not(.home-capability-realtime):hover {
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, currentColor 16%, transparent), transparent 58%),
+    linear-gradient(160deg, rgba(24, 37, 43, .96), rgba(16, 25, 31, .9));
+  box-shadow: 0 20px 44px color-mix(in srgb, currentColor 13%, transparent), inset 0 1px 0 rgba(255, 255, 255, .05);
+  transform: translateY(-4px) scale(1.006);
+}
+
+.home-page[data-theme] .home-capability-realtime:hover { transform: translateY(-3px); }
+
+/* Realtime pipeline stages: subtle colored lift ---------------------------- */
+.home-page[data-theme] .home-realtime-stage { transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
+.home-page[data-theme] .home-realtime-stage:hover {
+  box-shadow: 0 8px 18px color-mix(in srgb, currentColor 14%, transparent);
+  transform: translateY(-2px);
+}
+
+/* System map: per-layer color wash ----------------------------------------- */
+.home-page[data-theme="light"] .home-system-layer {
+  background: linear-gradient(180deg, color-mix(in srgb, currentColor 5%, transparent), transparent 72%);
+}
+.home-page[data-theme="light"] .home-system-layer:hover {
+  background: linear-gradient(180deg, color-mix(in srgb, currentColor 11%, transparent), transparent 76%);
+}
+.home-page[data-theme="dark"] .home-system-layer {
+  background: linear-gradient(180deg, color-mix(in srgb, currentColor 4%, transparent), transparent 72%);
+}
+
+/* Workflow markers: sequential breathing rings ----------------------------- */
+.home-page[data-theme] .home-workflow-marker span { animation: home-marker-pulse 3.6s ease-in-out infinite; }
+.home-page[data-theme] .home-workflow-item:nth-child(2) .home-workflow-marker span { animation-delay: .35s; }
+.home-page[data-theme] .home-workflow-item:nth-child(3) .home-workflow-marker span { animation-delay: .7s; }
+.home-page[data-theme] .home-workflow-item:nth-child(4) .home-workflow-marker span { animation-delay: 1.05s; }
+.home-page[data-theme] .home-workflow-item:nth-child(5) .home-workflow-marker span { animation-delay: 1.4s; }
+
+/* Replay: active run glow -------------------------------------------------- */
+.home-page[data-theme] .home-replay-run-active {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--home-accent-teal) 18%, transparent), 0 8px 22px color-mix(in srgb, var(--home-accent-teal) 12%, transparent);
+}
+
+/* Scenario cards: four distinct accent hues -------------------------------- */
+.home-page[data-theme] .home-scenario-card:nth-child(1) { --scenario-accent: var(--home-scenario-1); }
+.home-page[data-theme] .home-scenario-card:nth-child(2) { --scenario-accent: var(--home-scenario-2); }
+.home-page[data-theme] .home-scenario-card:nth-child(3) { --scenario-accent: var(--home-scenario-3); }
+.home-page[data-theme] .home-scenario-card:nth-child(4) { --scenario-accent: var(--home-scenario-4); }
+
+.home-page[data-theme="light"] .home-scenario-card {
+  border-top-color: color-mix(in srgb, var(--scenario-accent) 55%, transparent);
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--scenario-accent) 10%, transparent), transparent 55%),
+    linear-gradient(165deg, rgba(255, 255, 255, .95), rgba(239, 247, 243, .86));
+}
+.home-page[data-theme="light"] .home-scenario-card:hover {
+  border-color: color-mix(in srgb, var(--scenario-accent) 38%, transparent);
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--scenario-accent) 15%, transparent), transparent 58%),
+    #fff;
+  box-shadow: 0 18px 40px color-mix(in srgb, var(--scenario-accent) 16%, transparent);
+  transform: translateY(-4px);
+}
+.home-page[data-theme="light"] .home-scenario-card strong { color: var(--scenario-accent); }
+
+.home-page[data-theme="dark"] .home-scenario-card {
+  border-top-color: color-mix(in srgb, var(--scenario-accent) 55%, transparent);
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--scenario-accent) 8%, transparent), transparent 55%),
+    linear-gradient(165deg, rgba(20, 30, 37, .84), rgba(14, 21, 27, .74));
+}
+.home-page[data-theme="dark"] .home-scenario-card:hover {
+  border-color: color-mix(in srgb, var(--scenario-accent) 34%, transparent);
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--scenario-accent) 13%, transparent), transparent 58%),
+    linear-gradient(165deg, rgba(23, 36, 42, .94), rgba(15, 24, 30, .88));
+  box-shadow: 0 18px 40px color-mix(in srgb, var(--scenario-accent) 12%, transparent);
+  transform: translateY(-4px);
+}
+.home-page[data-theme="dark"] .home-scenario-card strong { color: var(--scenario-accent); }
+
+/* Closing invitation: slow multi-hue drift --------------------------------- */
+.home-page[data-theme="light"] .home-final-cta {
+  background:
+    radial-gradient(ellipse at 92% 0%, rgba(34, 170, 142, .16), transparent 45%),
+    radial-gradient(ellipse at 8% 100%, rgba(139, 92, 246, .12), transparent 48%),
+    linear-gradient(130deg, rgba(231, 248, 241, .97), rgba(234, 244, 253, .96));
+  background-size: 160% 160%;
+  animation: home-cta-drift 14s ease-in-out infinite alternate;
+}
+.home-page[data-theme="dark"] .home-final-cta {
+  background:
+    radial-gradient(ellipse at 92% 0%, rgba(139, 240, 204, .13), transparent 45%),
+    radial-gradient(ellipse at 8% 100%, rgba(139, 188, 244, .10), transparent 48%),
+    linear-gradient(130deg, rgba(14, 29, 31, .92), rgba(13, 20, 28, .92));
+  background-size: 160% 160%;
+  animation: home-cta-drift 14s ease-in-out infinite alternate;
+}
+.home-page[data-theme] .home-final-cta::before {
+  background: linear-gradient(90deg, var(--home-accent-teal), var(--home-accent-blue), var(--home-accent-violet), transparent);
+}
+
+/* Scroll-linked panel entrances (progressive enhancement) ------------------ */
+@supports (animation-timeline: view()) {
+  .home-page[data-theme] .home-system-map,
+  .home-page[data-theme] .home-workflow-track,
+  .home-page[data-theme] .home-replay-shell {
+    animation: home-panel-reveal 1ms linear both;
+    animation-timeline: view();
+    animation-range: entry 5% entry 45%;
+  }
+}
+
+@keyframes home-gradient-pan {
+  from { background-position: 0% 50%; }
+  to { background-position: 100% 50%; }
+}
+@keyframes home-orb-breathe {
+  from { transform: translateX(-50%) scale(1); }
+  to { transform: translateX(-50%) scale(1.06); }
+}
+@keyframes home-blob-float {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(0, -14px, 0) scale(1.05); }
+}
+@keyframes home-line-flow {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@keyframes home-dot-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--home-accent-teal) 38%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 7px transparent; }
+}
+@keyframes home-live-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--home-accent-teal) 42%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 8px transparent; }
+}
+@keyframes home-marker-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 26%, transparent); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 9%, transparent); }
+}
+@keyframes home-cta-drift {
+  from { background-position: 0% 50%; }
+  to { background-position: 100% 50%; }
+}
+@keyframes home-panel-reveal {
+  from { opacity: 0; transform: translateY(22px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-page[data-theme] .home-hero h1 em,
+  .home-page[data-theme] .home-section h2 em,
+  .home-page[data-theme] .home-system-map-heading h3 em,
+  .home-page[data-theme] .home-final-cta h2 em,
+  .home-page[data-theme] .home-grid-glow,
+  .home-page[data-theme] .home-section::before,
+  .home-page[data-theme] .home-runtime-card::before,
+  .home-page[data-theme] .home-eyebrow-dot,
+  .home-page[data-theme] .home-status-dot-live,
+  .home-page[data-theme] .home-workflow-marker span,
+  .home-page[data-theme] .home-final-cta,
+  .home-page[data-theme] .home-system-map,
+  .home-page[data-theme] .home-workflow-track,
+  .home-page[data-theme] .home-replay-shell {
+    animation: none !important;
+  }
+  .home-page[data-theme] .home-button::after { display: none; }
+  .home-page[data-theme] .home-button-primary:hover,
+  .home-page[data-theme] .home-capability-card:hover,
+  .home-page[data-theme] .home-scenario-card:hover,
+  .home-page[data-theme] .home-realtime-stage:hover { transform: none; }
+}

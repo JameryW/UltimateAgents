@@ -15,6 +15,7 @@ import { PRODUCT_SCREENSHOTS } from "@/lib/productShowcase";
 import { ProductTour } from "@/components/home/ProductTour";
 import "../styles/homeRedesign.css";
 import "../styles/homeTheme.css";
+import "../styles/homeEffects.css";
 import {
   cleanReplaySummary,
   fetchWorkflowReplays,

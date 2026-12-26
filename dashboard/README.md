@@ -34,6 +34,8 @@ Operations dashboard `#/dashboard`
 
 ![Light theme system map and execution loop](../docs/screenshots/product-overview-light-system-map.png)
 
+![Light theme capability cards with tone-tinted surfaces and multi-hue accents](../docs/screenshots/product-overview-light-capabilities.png)
+
 The `/` product page was refreshed with a tighter editorial rhythm and a
 real-screenshot tour directly below the hero and metrics:
 
@@ -97,6 +99,20 @@ real-screenshot tour directly below the hero and metrics:
   The brand lockup stays on one line and English desktop navigation uses a
   12px gap so all eight links, the language switch and the theme switch fit at
   1600px without clipping.
+- **Color & motion layer (`homeEffects.css`)**: the light palette now spans
+  teal, cyan, cobalt, violet, amber and rose instead of a single green accent.
+  Display headings and section kickers use an animated teal→blue→violet
+  gradient; the hero orb breathes, six section-level blurred color washes
+  drift slowly, metrics use four different hues, capability cards get
+  tone-tinted surfaces and colored hover lifts, scenario cards carry four
+  distinct accent hues, and the realtime pipeline stages lift on hover. The
+  primary button has an animated gradient + sheen sweep, the runtime card's
+  top light flows, workflow markers breathe in sequence, the active replay run
+  glows, and the closing CTA drifts through a multi-hue gradient. System map,
+  workflow and replay panels gain scroll-linked entrances where supported.
+  Every new animation and hover transform is disabled under
+  `prefers-reduced-motion: reduce`; dark mode receives the same richer accents
+  at lower luminance.
 - Supporting CSS lives in `src/styles/productTour.css` and
   `src/styles/homeRedesign.css` (loaded with the product route), plus the
   theme layer in `src/styles/homeTheme.css`, keeping the shared
