@@ -63,6 +63,13 @@ const VIEWS: Array<{ id: TerminalView; label: string; meta: string; key: string;
   { id: "effects", label: "收据", meta: "RECEIPTS", key: "0", icon: "▦" },
 ];
 
+/** The four most-used operational surfaces stay one tap away on compact
+ *  screens. Every other view lives in the labelled More sheet, keeping phone
+ *  and tablet labels readable instead of squeezing 11 items into one row. */
+const MOBILE_PRIMARY_VIEWS: ReadonlySet<TerminalView> = new Set(["overview", "tasks", "workers", "realtime"]);
+const MOBILE_PRIMARY_VIEW_ITEMS = VIEWS.filter((item) => MOBILE_PRIMARY_VIEWS.has(item.id));
+const MOBILE_SECONDARY_VIEWS = VIEWS.filter((item) => !MOBILE_PRIMARY_VIEWS.has(item.id));
+
 /** Tasks still moving through the pipeline — listed before finished ones. */
 function isLiveTask(task: { status: string }): boolean {
   return (
@@ -1254,6 +1261,9 @@ export function TerminalDashboard({
   const [busy, setBusy] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const mobileMoreButtonRef = useRef<HTMLButtonElement>(null);
+  const mobileMoreCloseRef = useRef<HTMLButtonElement>(null);
   const [fileBrowserNav, setFileBrowserNav] = useState<FileBrowserNavigateEvent | null>(null);
   const [fileBrowserOpen, setFileBrowserOpen] = useState(false);
   const helpOpenerRef = useRef<HTMLElement | null>(null);
@@ -1287,6 +1297,19 @@ export function TerminalDashboard({
     // Compatibility for callers that only wire the legacy toggle prop.
     if (theme !== next) onToggleTheme();
   }, [onSetTheme, onToggleTheme, theme]);
+  const closeMobileMore = useCallback(() => {
+    setMobileMoreOpen(false);
+    mobileMoreButtonRef.current?.focus();
+  }, []);
+  const selectMobileView = useCallback((next: TerminalView) => {
+    setView(next);
+    setMobileMoreOpen(false);
+    mobileMoreButtonRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (mobileMoreOpen) mobileMoreCloseRef.current?.focus();
+  }, [mobileMoreOpen]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setClock(new Date()), 1000);
@@ -1393,8 +1416,14 @@ export function TerminalDashboard({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        if (mobileMoreOpen) return;
         event.preventDefault();
         setPaletteOpen((open) => !open);
+        return;
+      }
+      if (event.key === "Escape" && mobileMoreOpen) {
+        event.preventDefault();
+        closeMobileMore();
         return;
       }
       if (event.key === "Escape" && fileBrowserOpen) {
@@ -1419,7 +1448,7 @@ export function TerminalDashboard({
         }
         return;
       }
-      if (helpOpen || paletteOpen) return;
+      if (helpOpen || paletteOpen || mobileMoreOpen) return;
       if (event.key === "/") {
         event.preventDefault();
         commandRef.current?.focus();
@@ -1438,7 +1467,7 @@ export function TerminalDashboard({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [helpOpen, paletteOpen, fileBrowserOpen, closeFileBrowser, closeHelp]);
+  }, [helpOpen, paletteOpen, fileBrowserOpen, closeFileBrowser, closeHelp, mobileMoreOpen, closeMobileMore]);
 
   const currentView = useMemo(() => VIEWS.find((item) => item.id === view) ?? VIEWS[0]!, [view]);
   const runQuickCommand = (value: string) => { void runCommand(value); };
@@ -1641,7 +1670,83 @@ export function TerminalDashboard({
       <StatusPillBar connected={connected} grpcState={grpcState} dashGrpcState={dashGrpcState} workers={workers} tasks={tasks} eventLog={eventLog} />
       <footer className="terminal-command-bar"><span>uc ❯</span><input ref={commandRef} value={command} onChange={(event) => setCommand(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void runCommand(); } }} placeholder='submit "fix flaky heartbeat test"' aria-label="uc 命令行" /><button className={busy ? "is-busy" : undefined} onClick={() => void runCommand()} disabled={!command.trim() || busy}>{busy ? "运行中" : "运行"}</button><kbd>↵</kbd><small>运行 · / 聚焦</small><span className="terminal-footer-status">{governanceCountsText ? `${governanceCountsText} · ` : ""}{connected ? "后端在线" : "后端离线"} · engine {health.version ?? "—"} · {lastUpdate ? new Date(lastUpdate).toLocaleTimeString() : "waiting"}</span></footer>
       <div className="terminal-keybar" role="region" aria-label="Keyboard shortcuts"><span><kbd>Tab</kbd> 面板</span><span><kbd>{viewKeyHint(VIEWS.map((item) => item.key))}</kbd> 视图</span><span><kbd>↑↓</kbd> 主操作</span><span><kbd>⏎</kbd> 执行</span><span><kbd>/</kbd> 命令行</span><span><kbd>?</kbd> 帮助</span><span className="terminal-keybar-right">{connected ? "在线" : "离线"} · dashboard · MIT</span></div>
-      <nav className="terminal-mobile-nav" aria-label="移动端视图导航">{VIEWS.map((item) => <button key={item.id} className={view === item.id ? "active" : ""} onClick={() => setView(item.id)}><span>{item.icon}</span>{item.label}</button>)}</nav>
+      <nav className="terminal-mobile-nav" aria-label="移动端视图导航">
+        {MOBILE_PRIMARY_VIEW_ITEMS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={view === item.id ? "active" : ""}
+            aria-current={view === item.id ? "page" : undefined}
+            onClick={() => setView(item.id)}
+          >
+            <span aria-hidden="true">{item.icon}</span>{item.label}
+          </button>
+        ))}
+        <button
+          ref={mobileMoreButtonRef}
+          type="button"
+          className={`terminal-mobile-more${MOBILE_PRIMARY_VIEWS.has(view) ? "" : " active"}`}
+          aria-haspopup="dialog"
+          aria-expanded={mobileMoreOpen}
+          aria-controls="terminal-more-sheet"
+          aria-current={MOBILE_PRIMARY_VIEWS.has(view) ? undefined : "page"}
+          aria-label={MOBILE_PRIMARY_VIEWS.has(view) ? "更多视图" : `更多视图，当前：${currentView.label}`}
+          onClick={() => setMobileMoreOpen(true)}
+        >
+          <span aria-hidden="true">{MOBILE_PRIMARY_VIEWS.has(view) ? "⋯" : currentView.icon}</span>
+          {MOBILE_PRIMARY_VIEWS.has(view) ? "更多" : currentView.label}
+        </button>
+      </nav>
+      {mobileMoreOpen && (
+        <div className="terminal-more-backdrop" role="presentation" onClick={closeMobileMore}>
+          <section
+            id="terminal-more-sheet"
+            className="terminal-more-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="terminal-more-title"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key !== "Tab") return;
+              const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+              if (focusable.length === 0) return;
+              const first = focusable[0]!;
+              const last = focusable[focusable.length - 1]!;
+              if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last.focus();
+              } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+              }
+            }}
+          >
+            <header className="terminal-more-head">
+              <div>
+                <span className="terminal-more-kicker">MORE VIEWS</span>
+                <h2 id="terminal-more-title">更多视图</h2>
+              </div>
+              <button ref={mobileMoreCloseRef} type="button" className="terminal-more-close" aria-label="关闭更多视图" onClick={closeMobileMore}>✕</button>
+            </header>
+            <div className="terminal-more-grid">
+              {MOBILE_SECONDARY_VIEWS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`terminal-more-item${view === item.id ? " is-active" : ""}`}
+                  aria-current={view === item.id ? "page" : undefined}
+                  onClick={() => selectMobileView(item.id)}
+                >
+                  <span className="terminal-more-icon" aria-hidden="true">{item.icon}</span>
+                  <span className="terminal-more-copy"><strong>{item.label}</strong><small>{item.meta}</small></span>
+                  {view === item.id && <span className="terminal-more-current">当前</span>}
+                </button>
+              ))}
+            </div>
+            <p className="terminal-more-hint">检索、记忆、推理与治理视图都在这里；桌面端可直接使用顶栏标签。</p>
+          </section>
+        </div>
+      )}
       {fileBrowserOpen && (
         <div className="terminal-file-browser-panel" role="dialog" aria-label="File browser">
           <div className="terminal-file-browser-head">

@@ -141,11 +141,21 @@ terminal/command-center aesthetic:
   centred dashed empty stream, Search 38px query / 30px chips, Memory 40px
   inputs with wrapped actions, Inference 26px stat pills and dashed empty
   panels, and governance/effect cards 12–12.5px text. The shell gains larger
-  mobile action buttons (`11px`, 28px high), 9px/8.5px bottom-nav labels with
-  15–16px icons, 32px command input, readable live pills and a wrapping
-  notice. Tablet-only rules also raise connection labels to 10.5px and the
-  persistent command rail to 10.5–12px. `≤360px` keeps the compact theme
-  switch and brand sizes.
+  mobile action buttons (`11px`, 28px high), 32px command input, readable live
+  pills and a wrapping notice. Tablet-only rules also raise connection labels
+  to 10.5px and the persistent command rail to 10.5–12px. `≤360px` keeps the
+  compact theme switch and brand sizes.
+- **Primary mobile navigation + More sheet**: instead of squeezing eleven
+  views into one tiny row, tablet and phone bottom bars now expose the four
+  primary destinations (`概览`, `任务`, `工作节点`, `实时决策`) plus a contextual
+  `更多` tab with `11px` labels and `18px` icons. The More tab shows the active
+  secondary view's icon and label (for example `日志`) and opens a blurred,
+  bottom-anchored sheet with the seven remaining views as a two-column grid
+  (`13px` labels, `9.5px` English metadata, active highlight and "当前"
+  marker). The sheet manages focus (opens on Close, traps Tab, restores focus
+  to More), closes via backdrop/Escape/selection, updates the URL hash, and
+  respects reduced motion; tablet centers it as a floating dialog. Inputs
+  across the dashboard also get a soft blue focus ring for keyboard feedback.
 - The desktop visuals remain scoped to `≥1101px`; tablet and phone keep their
   existing compact grid rows, touch navigation and bottom-bar layout.
 
@@ -170,6 +180,8 @@ terminal/command-center aesthetic:
 ![Optimized phone-sized command center in the dark theme](../docs/screenshots/dashboard-mobile.png)
 
 ![Optimized phone-sized command center in the light theme](../docs/screenshots/dashboard-mobile-light.png)
+
+![Phone More views sheet with seven secondary destinations](../docs/screenshots/dashboard-mobile-more.png)
 
 ## Realtime decision studio
 

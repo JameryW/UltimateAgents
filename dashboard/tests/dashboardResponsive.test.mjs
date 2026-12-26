@@ -19,9 +19,13 @@ test("tablet and phone readability layer covers overview and shared chrome", () 
   ]) {
     assert.ok(tablet.includes(selector), `missing responsive selector: ${selector}`);
   }
-  assert.match(tablet, /\.terminal-app \.terminal-mobile-nav button \{ font-size: 9px;/);
+  assert.match(tablet, /\.terminal-app \.terminal-mobile-nav button \{ gap: 4px; font-size: 11px; font-weight: 500;/);
   assert.match(tablet, /\.terminal-app \.cc-card-title \{ font-size: 17px;/);
   assert.match(tablet, /\.terminal-app \.cc-pill \{[^}]*height: 24px;/);
+  assert.match(css, /\.terminal-more-item \{/);
+  assert.match(css, /\.terminal-more-grid \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.terminal-more-sheet \{ animation: none; \}/);
+  assert.match(css, /\.terminal-app input:not\(\[type="checkbox"\]\):not\(\[type="radio"\]\):focus-visible/);
 });
 
 test("tablet and phone readability layer covers all data views and touch controls", () => {

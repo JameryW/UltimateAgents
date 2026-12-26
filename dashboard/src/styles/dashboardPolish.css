@@ -1129,8 +1129,12 @@
   .terminal-app .terminal-empty-line { padding: 12px; color: var(--terminal-muted); font-size: 12.5px; }
 
   /* Compact shell: bottom nav, live pills, command bar and notice. */
-  .terminal-app .terminal-mobile-nav button { font-size: 9px; letter-spacing: -.015em; }
-  .terminal-app .terminal-mobile-nav button span { font-size: 16px; }
+  .terminal-app .terminal-mobile-nav button { gap: 4px; font-size: 11px; font-weight: 500; letter-spacing: .01em; }
+  .terminal-app .terminal-mobile-nav button span { font-size: 18px; line-height: 1; }
+  .terminal-app .terminal-mobile-nav button.active {
+    background: color-mix(in srgb, var(--terminal-green) 10%, transparent);
+    box-shadow: inset 0 2px 0 color-mix(in srgb, var(--terminal-green) 62%, transparent);
+  }
   .terminal-app .cc-status-pills { gap: 7px; padding: 0 10px; font-size: 11px; }
   .terminal-app .cc-pill { height: 24px; padding: 0 8px; border-radius: 5px; font-size: 10.5px; }
   .terminal-app .terminal-command-bar { gap: 8px; padding: 0 12px; font-size: 12px; }
@@ -1281,8 +1285,6 @@
   .terminal-app .terminal-panel-head { padding: 0 14px; }
   .terminal-app .terminal-mobile-actions { gap: 6px; padding: 8px 10px 6px; }
   .terminal-app .terminal-mobile-actions button { min-height: 28px; padding: 5px 9px; border-radius: 6px; font-size: 11px; }
-  .terminal-app .terminal-mobile-nav button { font-size: 8.5px; letter-spacing: -.02em; }
-  .terminal-app .terminal-mobile-nav button span { font-size: 15px; }
   .terminal-app .terminal-task-layout input[aria-label="Task description"] { font-size: 12.5px !important; }
   .terminal-app .terminal-memory-actions label { flex-basis: 100%; }
   .terminal-app .terminal-command-bar { padding: 0 10px; }
@@ -1317,4 +1319,219 @@
   .terminal-app .terminal-rail-stat span { font-size: 11px; }
   .terminal-app .terminal-rail-stat.wide b { font-size: 12px; }
   .terminal-app .terminal-command-rail kbd { padding: 2px 5px; border-radius: 4px; font-size: 10px; }
+}
+
+/* ══ Mobile / tablet "More views" sheet ═══════════════════════════════════
+   Four primary destinations + a contextual More tab keep bottom-navigation
+   labels at 11px on phones and tablets. The sheet is a focus-trapped modal
+   with its own close button, backdrop dismissal, Escape handling and slide-up
+   motion; reduced-motion users get the same surface without animation. */
+.terminal-more-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(2, 6, 10, .62);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  animation: terminal-more-fade .18s ease-out both;
+}
+
+.terminal-more-sheet {
+  width: min(100%, 520px);
+  max-height: min(78dvh, 640px);
+  padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  border: 1px solid color-mix(in srgb, var(--terminal-green) 24%, var(--terminal-border));
+  border-bottom: 0;
+  border-radius: 20px 20px 0 0;
+  background:
+    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--terminal-green) 7%, transparent), transparent 58%),
+    var(--terminal-surface);
+  color: var(--terminal-text);
+  box-shadow: 0 -20px 56px rgba(0, 0, 0, .38);
+  animation: terminal-more-up .22s cubic-bezier(.2, .75, .3, 1) both;
+}
+
+.terminal-more-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.terminal-more-kicker {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--terminal-green);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .16em;
+}
+
+.terminal-more-head h2 {
+  margin: 0;
+  color: var(--terminal-text);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  line-height: 1.25;
+}
+
+.terminal-more-close {
+  display: grid;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid var(--terminal-border);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--terminal-muted);
+  font-size: 14px;
+  cursor: pointer;
+  transition: color .16s ease, border-color .16s ease, background .16s ease;
+}
+
+.terminal-more-close:hover {
+  border-color: color-mix(in srgb, var(--terminal-green) 50%, var(--terminal-border));
+  background: color-mix(in srgb, var(--terminal-green) 8%, transparent);
+  color: var(--terminal-text);
+}
+
+.terminal-more-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.terminal-more-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 56px;
+  padding: 9px 11px;
+  border: 1px solid var(--terminal-border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--terminal-surface) 64%, transparent);
+  color: var(--terminal-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .16s ease, background .16s ease, transform .16s ease;
+}
+
+.terminal-more-item:hover {
+  border-color: color-mix(in srgb, var(--terminal-green) 46%, var(--terminal-border));
+  background: color-mix(in srgb, var(--terminal-green) 8%, transparent);
+  transform: translateY(-1px);
+}
+
+.terminal-more-item.is-active {
+  border-color: color-mix(in srgb, var(--terminal-green) 50%, var(--terminal-border));
+  background: color-mix(in srgb, var(--terminal-green) 10%, transparent);
+}
+
+.terminal-more-icon {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--terminal-green) 9%, transparent);
+  color: var(--terminal-green);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.terminal-more-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.terminal-more-copy strong {
+  color: var(--terminal-text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.terminal-more-copy small {
+  color: var(--terminal-muted);
+  font-size: 9.5px;
+  letter-spacing: .055em;
+  line-height: 1.2;
+}
+
+.terminal-more-current {
+  margin-left: auto;
+  color: var(--terminal-green);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.terminal-more-hint {
+  margin: 12px 2px 0;
+  color: var(--terminal-muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+@keyframes terminal-more-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes terminal-more-up {
+  from { opacity: .6; transform: translateY(18px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (min-width: 621px) and (max-width: 1100px) {
+  .terminal-more-backdrop { align-items: center; padding: 28px; }
+  .terminal-more-sheet {
+    width: min(100%, 520px);
+    max-height: min(76dvh, 580px);
+    padding: 20px 20px 18px;
+    border-bottom: 1px solid color-mix(in srgb, var(--terminal-green) 24%, var(--terminal-border));
+    border-radius: 18px;
+  }
+  .terminal-more-grid { gap: 9px; }
+  .terminal-more-item { min-height: 58px; padding: 10px 12px; }
+}
+
+@media (max-width: 360px) {
+  .terminal-more-sheet { padding-left: 13px; padding-right: 13px; }
+  .terminal-more-item { gap: 7px; padding: 8px; }
+  .terminal-more-icon { width: 28px; height: 28px; font-size: 15px; }
+  .terminal-more-copy strong { font-size: 12.5px; }
+  .terminal-more-copy small { font-size: 9px; }
+  .terminal-more-current { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-more-backdrop,
+  .terminal-more-sheet { animation: none; }
+  .terminal-more-item,
+  .terminal-more-close { transition: none; }
+}
+
+/* Visual response for focused inputs: a soft theme-aware ring keeps keyboard
+   focus obvious on the command bar, task composer, search and memory forms. */
+.terminal-app input:not([type="checkbox"]):not([type="radio"]):focus-visible,
+.terminal-app select:focus-visible,
+.terminal-app textarea:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--terminal-blue) 62%, var(--terminal-border)) !important;
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--terminal-blue) 15%, transparent),
+    0 0 20px color-mix(in srgb, var(--terminal-blue) 8%, transparent);
 }
