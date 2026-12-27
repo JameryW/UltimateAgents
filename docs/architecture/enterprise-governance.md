@@ -47,7 +47,16 @@ Two principal kinds share the existing Dashboard login endpoint:
 Password policy for directory accounts: 12–256 characters, at least three of
 lowercase / uppercase / digits / symbols, not containing the username. Creating a
 user or resetting a password without an explicit value generates a strong random
-temporary password returned exactly once in that response. Password hashes,
+temporary password returned exactly once in that response. Such generated
+credentials set `must_change_password` on the user record; explicit passwords
+chosen by an administrator are not marked temporary. Login responses and
+`/enterprise/me` expose the flag. While it is set the access guard permits only
+identity lookup, self-service password rotation, auth status and logout; every
+other API (including every governance, task and knowledge route) fails closed
+with `403 password_change_required` and an `auth.password_change.required`
+audit event. A successful self rotation returns a fresh generation-bound
+session with the flag cleared; the old temporary credential and old tokens are
+immediately invalid. Password hashes,
 plaintext passwords and bearer tokens are never returned by user/audit reads.
 The existing per-client login failure limiter applies to owner and directory
 attempts alike, with the same generic `Invalid username or password` failure.
@@ -129,6 +138,10 @@ of known permission codes. They cannot be deleted while assigned to any user.
 * Authentication is fail-closed and precedes authorization. Directory-user API
   access is **default-deny**: `resolve_route_policy(method, path)` must explicitly
   map a route to required global permission(s); unknown routes receive `403`.
+  A pending generated-password rotation is checked before the route policy:
+  only `GET /enterprise/me`, `POST /enterprise/access/me/password`,
+  `GET /auth/status`, and `POST /auth/logout` are reachable until the user
+  chooses a new password.
   The new `/dashboard/api/enterprise/...` routes are deferred to their handlers,
   which perform object-level and project-scoped checks in the service layer.
   Owner/static credentials keep their pre-existing historical access.
@@ -292,7 +305,7 @@ structured errors `{error:{code,message,...}}`.
 | `PATCH /access/users/{username}` | `access.manage`; target coverage, no self-deactivate/self-role-edit, bumps generation when activating/deactivating |
 | `POST /access/users/{username}/reset-password` | `access.manage`; not self; optional supplied password or generated one-time temp; bumps generation |
 | `POST /access/users/{username}/revoke-sessions` | `access.manage` for other accounts; self-revocation allowed; bumps generation |
-| `POST /access/me/password` | self only; verifies current password, hashes new password, bumps generation, returns replacement session |
+| `POST /access/me/password` | self only; verifies current password, hashes new password, bumps generation, clears `must_change_password`, returns replacement session |
 | `GET /access/sessions` | `access.read`; newest-expiring live session registry with optional `username` filter and current-device marker |
 | `DELETE /access/sessions/{session_id}` | self for own devices, otherwise `access.manage` within actor authority; removes one session only |
 | `GET /access/roles` | `access.read`; built-in + custom roles, assignments, permission catalog |
@@ -338,6 +351,16 @@ permission count and an explicit REST-only RBAC notice for directory sessions.
   or previewing a revision brings the detail/editor pane into view on narrow
   layouts and after history navigation. Reduced-motion preference selects
   instant rather than smooth scrolling.
+* **Temporary-credential onboarding**: directory users created/reset with a
+  generated password land on a forced `PASSWORD CHANGE REQUIRED` form with the
+  temporary-password field auto-focused, no close/cancel action and no
+  governance tabs or data requests. The form explains the server-side API gate;
+  on success it stores the rotated bearer, publishes the same-tab
+  `notifyAuthSessionUpdated` event, clears the local forced flag and reveals
+  the user's authorized tabs. The dashboard reset effect includes `sessionKey`
+  in its readiness dependencies so bearer rotation resumes loading instead of
+  stalling on the loader. One-time password notices now instruct the operator
+  that the user must rotate at first login.
 * Directory-user sessions hide controls they cannot use based on effective
   capabilities and the server remains authoritative. The browser stops all
   Gateway capability refresh and gRPC hook wiring for `uce1.…` tokens.

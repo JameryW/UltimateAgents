@@ -1100,8 +1100,8 @@ def test_real_corpus_unanchored_census_is_reported():
     # crates/uc-python/src/soei_ledger.rs; census stays 1717, unclassified 0.
     # The V28 #128 KV budgeter row adds crates/uc-python/src/kv_metastability.rs
     # (1717 -> 1718); resolved, unclassified 0. Enterprise governance docs add
-    # 11 resolved mentions (1718 -> 1729), unclassified 0.
-    assert sum(1 for r in rows if r["kind"] == "mention") == 1729
+    # 12 resolved mentions (1718 -> 1730), unclassified 0.
+    assert sum(1 for r in rows if r["kind"] == "mention") == 1730
 
 
 def test_real_corpus_has_no_false_content_mismatch():
