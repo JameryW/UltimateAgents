@@ -98,6 +98,7 @@ export interface EnterprisePrincipal {
   global_permissions: string[];
   scoped_permissions: Record<string, string[]>;
   must_change_password: boolean;
+  temporary_password_expires_at: number | null;
 }
 
 export interface EnterpriseMe {

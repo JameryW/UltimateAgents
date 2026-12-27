@@ -126,7 +126,7 @@ test("enterprise panel exposes both governed tabs and labels RBAC sessions hones
   assert.match(panel, /<EnterpriseKnowledgePanel me=\{me\} \/>/);
   assert.match(panel, /当前账户没有企业治理权限/);
   assert.match(panel, /enterpriseApi\.changeOwnPassword/);
-  assert.match(panel, /storeSession\(\s*rotated\.access_token,\s*"",\s*rotated\.expires_at \* 1000,\s*null,?\s*\)/);
+  assert.match(panel, /storeSession\(\s*rotated\.access_token,\s*"",\s*rotated\.expires_at \* 1000,\s*null,\s*null,?\s*\)/);
   assert.match(panel, /notifyAuthSessionUpdated\(\{\s*expiresAtMs: rotated\.expires_at \* 1000,\s*expiresIn: rotated\.expires_in,?\s*\}\)/);
   assert.match(panel, /两次输入的新密码不一致/);
   assert.doesNotMatch(panel, /dangerouslySetInnerHTML/);
@@ -322,12 +322,67 @@ test("forced temporary-password mode gates governance tabs and explains the boun
   assert.match(css, /\.terminal-app \.ent-editor\.ent-password-editor\.is-forced/);
   assert.match(css, /\.terminal-app \.ent-state-card\.ent-password-gate/);
   assert.match(api, /must_change_password: boolean;/);
+  assert.match(api, /temporary_password_expires_at: number \| null;/);
+  assert.match(panel, /const temporaryPasswordDeadline = passwordForced && principal\.temporary_password_expires_at/);
+  assert.match(panel, /有效期至 \$\{temporaryPasswordDeadline\}/);
+  assert.match(panel, /逾期需联系管理员重新签发/);
+  assert.match(useAuth, /FORCED_PASSWORD_ROUTE_HASH/);
+  assert.match(useAuth, /outcome\.session\.mustChangePassword/);
+  assert.match(useAuth, /window\.location\.hash = FORCED_PASSWORD_ROUTE_HASH/);
+  assert.match(useAuth, /outcome\.session\.temporaryPasswordExpiresAt/);
+  assert.match(useAuth, /const effectiveExpiryMs = temporaryPasswordExpiryMs !== null/);
+  assert.match(useAuth, /temporaryPasswordExpiryMs,\s*\);/);
+  assert.match(useAuth, /setExpiresAt\(effectiveExpiryMs\)/);
+  assert.match(read("../src/lib/authLogin.ts"), /export const FORCED_PASSWORD_ROUTE_HASH = "#\/dashboard\/enterprise";/);
   // A rotated bearer changes sessionKey; the readiness effect must re-run
   // after the session-reset effect or the managed dashboard stays on its
   // loading screen until a full reload.
   assert.match(app, /const sessionKey = auth\.isAuthenticated \? \(auth\.token \?\? "open-gateway"\) : null;/);
   assert.match(app, /\}, \[auth\.isChecking, authReady, sessionKey, gatewayEnabled, grpcState,/);
   assert.match(panel, /notifyAuthSessionUpdated\(\{/);
+});
+
+test("temporary-password deadline shortens local and reload expiry for directory sessions", async () => {
+  const authStorage = await import("../src/lib/authStorage.ts");
+  const now = Math.floor(Date.now() / 1000);
+  const managedToken = sessionToken("uce1", {
+    v: 1,
+    sub: "invitee",
+    ver: 1,
+    iat: now,
+    exp: now + 3600,
+  });
+  const store = browserWithSession(managedToken);
+  authStorage.storeSession(
+    managedToken,
+    "",
+    (now + 3600) * 1000,
+    null,
+    (now + 120) * 1000,
+  );
+  assert.equal(
+    store.get(authStorage.TEMPORARY_PASSWORD_EXPIRES_AT_STORAGE_KEY),
+    String((now + 120) * 1000),
+  );
+  assert.equal(authStorage.getStoredSessionExpiry(managedToken), (now + 120) * 1000);
+  assert.equal(authStorage.getStoredToken(), managedToken);
+
+  store.set(
+    authStorage.TEMPORARY_PASSWORD_EXPIRES_AT_STORAGE_KEY,
+    String(Date.now() - 10),
+  );
+  assert.equal(
+    authStorage.getStoredToken(),
+    null,
+    "an expired generated credential logs out locally before the session token expires",
+  );
+  assert.equal(store.size, 0, "expiry cleanup removes the temporary deadline key too");
+
+  // Rotating to a full account removes any old temporary deadline.
+  authStorage.storeSession(managedToken, "", (now + 3600) * 1000, null, (now + 120) * 1000);
+  authStorage.storeSession(managedToken, "", (now + 3600) * 1000, null, null);
+  assert.equal(store.has(authStorage.TEMPORARY_PASSWORD_EXPIRES_AT_STORAGE_KEY), false);
+  assert.equal(authStorage.getStoredSessionExpiry(managedToken), (now + 3600) * 1000);
 });
 
 test("large documents trim unchanged context before the bounded fallback", () => {

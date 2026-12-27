@@ -67,6 +67,9 @@ MAX_SESSIONS_PER_USER = 50
 SESSION_SCAN_LIMIT = 5000
 MAX_USER_AGENT_LENGTH = 240
 MAX_CLIENT_HOST_LENGTH = 80
+DEFAULT_TEMPORARY_PASSWORD_TTL_SECONDS = 72 * 60 * 60
+MIN_TEMPORARY_PASSWORD_TTL_SECONDS = 5 * 60
+MAX_TEMPORARY_PASSWORD_TTL_SECONDS = 90 * 24 * 60 * 60
 
 _USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
 _PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
@@ -326,6 +329,7 @@ class Principal:
     bindings: tuple[RoleBinding, ...]
     permissions: frozenset[str]
     must_change_password: bool = False
+    temporary_password_expires_at: int | None = None
 
     @property
     def is_owner(self) -> bool:
@@ -340,6 +344,21 @@ def parse_session_ttl(raw: str | None) -> int:
     except ValueError:
         return DEFAULT_SESSION_TTL_SECONDS
     return max(MIN_SESSION_TTL_SECONDS, min(MAX_SESSION_TTL_SECONDS, value))
+
+
+def parse_temporary_password_ttl(raw: str | None) -> int:
+    """Clamp the generated-credential lifetime (5 minutes–90 days, default 72h)."""
+
+    if raw is None or not str(raw).strip():
+        return DEFAULT_TEMPORARY_PASSWORD_TTL_SECONDS
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return DEFAULT_TEMPORARY_PASSWORD_TTL_SECONDS
+    return max(
+        MIN_TEMPORARY_PASSWORD_TTL_SECONDS,
+        min(MAX_TEMPORARY_PASSWORD_TTL_SECONDS, value),
+    )
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -632,6 +651,7 @@ class AccessControlService:
         signing_secret: str | None = None,
         ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS,
         password_iterations: int = DEFAULT_PASSWORD_ITERATIONS,
+        temporary_password_ttl_seconds: int | None = None,
         audit: AuditLog | None = None,
     ) -> None:
         self.state = state
@@ -639,10 +659,38 @@ class AccessControlService:
         self.password_iterations = max(
             MIN_PASSWORD_ITERATIONS, min(MAX_PASSWORD_ITERATIONS, int(password_iterations))
         )
+        self.temporary_password_ttl_seconds = parse_temporary_password_ttl(
+            os.environ.get("UC_TEMPORARY_PASSWORD_TTL_SECONDS")
+            if temporary_password_ttl_seconds is None
+            else str(temporary_password_ttl_seconds)
+        )
         self.signer = EnterpriseSessionSigner(
             password=session_password, signing_secret=signing_secret, ttl_seconds=ttl_seconds
         )
         self.audit = audit or AuditLog(state)
+
+    @staticmethod
+    def _temporary_password_expiry(user: dict[str, Any]) -> int | None:
+        raw = user.get("temporary_password_expires_at")
+        if raw is None:
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return 0
+
+    def _temporary_password_expired(self, user: dict[str, Any], *, now_epoch: int) -> bool:
+        if not user.get("must_change_password"):
+            return False
+        raw = user.get("temporary_password_expires_at")
+        if raw is None:
+            # Accounts created before expiry tracking keep the previous
+            # forced-change-only behavior until the next admin reset.
+            return False
+        try:
+            return int(raw) <= int(now_epoch)
+        except (TypeError, ValueError):
+            return True
 
     # ── principals and effective permissions ──────────────────────────
 
@@ -745,6 +793,7 @@ class AccessControlService:
             ),
             "scoped_permissions": scoped,
             "must_change_password": bool(principal.must_change_password),
+            "temporary_password_expires_at": principal.temporary_password_expires_at,
         }
 
     def record_denied(
@@ -933,6 +982,7 @@ class AccessControlService:
             bindings=tuple(bindings),
             permissions=permissions,
             must_change_password=bool(user.get("must_change_password")),
+            temporary_password_expires_at=self._temporary_password_expiry(user),
         )
 
     def _serialize_user(self, user: dict[str, Any]) -> dict[str, Any]:
@@ -958,6 +1008,7 @@ class AccessControlService:
             "last_login_at": user.get("last_login_at"),
             "session_version": int(user.get("session_version") or 1),
             "must_change_password": bool(user.get("must_change_password")),
+            "temporary_password_expires_at": self._temporary_password_expiry(user),
         }
 
     def _normalize_bindings(self, actor: Principal, raw_bindings: Any) -> list[dict[str, Any]]:
@@ -1082,6 +1133,7 @@ class AccessControlService:
         email: Any = "",
         password: Any = None,
         bindings: Any = None,
+        now: float | None = None,
     ) -> dict[str, Any]:
         self.require(actor, "access.manage", action="access.user.create", resource_type="user")
         normalized = _normalize_username(username)
@@ -1099,7 +1151,8 @@ class AccessControlService:
         else:
             password_value = validate_password(password, username=normalized)
         password_hash = hash_password(password_value, iterations=self.password_iterations)
-        now = utc_now_iso()
+        now_ts = time.time() if now is None else float(now)
+        created_at = utc_now_iso(now_ts)
         record = {
             "username": normalized,
             "display_name": display,
@@ -1109,9 +1162,12 @@ class AccessControlService:
             "bindings": normalized_bindings,
             "session_version": 1,
             "must_change_password": temporary is not None,
-            "created_at": now,
+            "temporary_password_expires_at": (
+                int(now_ts) + self.temporary_password_ttl_seconds if temporary is not None else None
+            ),
+            "created_at": created_at,
             "created_by": actor.id,
-            "updated_at": now,
+            "updated_at": created_at,
             "updated_by": actor.id,
             "last_login_at": None,
         }
@@ -1121,17 +1177,19 @@ class AccessControlService:
                 raise ConflictError("A user with this username already exists", code="user_exists")
             return record
 
-        created = self.state.mutate(USERS_NAMESPACE, normalized, create)
-        self.audit.append(
-            actor=actor.id,
-            action="access.user.created",
-            resource_type="user",
-            resource_id=normalized,
-            details={
-                "roles": normalized_bindings,
-                "temporary_password_issued": temporary is not None,
-            },
-        )
+        with self.state.transaction() as tx:
+            created = tx.mutate(USERS_NAMESPACE, normalized, create)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="access.user.created",
+                resource_type="user",
+                resource_id=normalized,
+                details={
+                    "roles": normalized_bindings,
+                    "temporary_password_issued": temporary is not None,
+                },
+            )
         result = self._serialize_user(created)
         if temporary is not None:
             result["temporary_password"] = temporary
@@ -1219,25 +1277,32 @@ class AccessControlService:
                 updated["updated_by"] = actor.id
             return updated
 
-        updated = self.state.mutate(USERS_NAMESPACE, normalized, change)
-        if "active" in changed_fields:
-            self._delete_user_sessions(normalized)
-        if changed_fields:
-            self.audit.append(
-                actor=actor.id,
-                action="access.user.updated",
-                resource_type="user",
-                resource_id=normalized,
-                details={
-                    "changed": sorted(set(changed_fields)),
-                    "active": bool(updated.get("active")),
-                    "roles": updated.get("bindings", []),
-                },
-            )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(USERS_NAMESPACE, normalized, change)
+            if "active" in changed_fields:
+                self._delete_user_sessions(normalized, tx=tx)
+            if changed_fields:
+                self.audit.append_in(
+                    tx,
+                    actor=actor.id,
+                    action="access.user.updated",
+                    resource_type="user",
+                    resource_id=normalized,
+                    details={
+                        "changed": sorted(set(changed_fields)),
+                        "active": bool(updated.get("active")),
+                        "roles": updated.get("bindings", []),
+                    },
+                )
         return self._serialize_user(updated)
 
     def reset_password(
-        self, actor: Principal, username: Any, *, password: Any = None
+        self,
+        actor: Principal,
+        username: Any,
+        *,
+        password: Any = None,
+        now: float | None = None,
     ) -> dict[str, Any]:
         normalized = _normalize_username(username)
         self.require(
@@ -1264,6 +1329,7 @@ class AccessControlService:
         else:
             value = validate_password(password, username=normalized)
         encoded = hash_password(value, iterations=self.password_iterations)
+        now_ts = time.time() if now is None else float(now)
 
         def change(current: dict[str, Any]) -> dict[str, Any]:
             if not current:
@@ -1273,19 +1339,27 @@ class AccessControlService:
             updated["password_hash"] = encoded
             updated["session_version"] = int(current.get("session_version") or 1) + 1
             updated["must_change_password"] = temporary is not None
-            updated["updated_at"] = utc_now_iso()
+            updated["temporary_password_expires_at"] = (
+                int(now_ts) + self.temporary_password_ttl_seconds if temporary is not None else None
+            )
+            updated["updated_at"] = utc_now_iso(now_ts)
             updated["updated_by"] = actor.id
             return updated
 
-        updated = self.state.mutate(USERS_NAMESPACE, normalized, change)
-        self._delete_user_sessions(normalized)
-        self.audit.append(
-            actor=actor.id,
-            action="access.user.password_reset",
-            resource_type="user",
-            resource_id=normalized,
-            details={"temporary_password_issued": temporary is not None, "sessions_revoked": True},
-        )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(USERS_NAMESPACE, normalized, change)
+            self._delete_user_sessions(normalized, tx=tx)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="access.user.password_reset",
+                resource_type="user",
+                resource_id=normalized,
+                details={
+                    "temporary_password_issued": temporary is not None,
+                    "sessions_revoked": True,
+                },
+            )
         result = self._serialize_user(updated)
         if temporary is not None:
             result["temporary_password"] = temporary
@@ -1318,14 +1392,16 @@ class AccessControlService:
             updated["updated_by"] = actor.id
             return updated
 
-        updated = self.state.mutate(USERS_NAMESPACE, normalized, change)
-        self._delete_user_sessions(normalized)
-        self.audit.append(
-            actor=actor.id,
-            action="access.user.sessions_revoked",
-            resource_type="user",
-            resource_id=normalized,
-        )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(USERS_NAMESPACE, normalized, change)
+            self._delete_user_sessions(normalized, tx=tx)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="access.user.sessions_revoked",
+                resource_type="user",
+                resource_id=normalized,
+            )
         return self._serialize_user(updated)
 
     def change_own_password(
@@ -1374,23 +1450,31 @@ class AccessControlService:
             updated["password_hash"] = encoded
             updated["session_version"] = int(current.get("session_version") or 1) + 1
             updated["must_change_password"] = False
+            updated["temporary_password_expires_at"] = None
             updated["updated_at"] = utc_now_iso(now_ts)
             updated["updated_by"] = actor.id
             return updated
 
-        updated = self.state.mutate(USERS_NAMESPACE, actor.username, change)
-        self._delete_user_sessions(actor.username)
-        token, expires_at, payload = self.signer.issue_with_claims(
-            actor.username, int(updated["session_version"]), now=now_ts
-        )
-        self._store_session(payload, user_agent=user_agent, client_host=client_host)
-        self.audit.append(
-            actor=actor.id,
-            action="access.user.password_changed",
-            resource_type="user",
-            resource_id=actor.username,
-            details={"sessions_revoked": True},
-        )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(USERS_NAMESPACE, actor.username, change)
+            self._delete_user_sessions(actor.username, tx=tx)
+            token, expires_at, payload = self.signer.issue_with_claims(
+                actor.username, int(updated["session_version"]), now=now_ts
+            )
+            self._store_session(
+                payload,
+                user_agent=user_agent,
+                client_host=client_host,
+                tx=tx,
+            )
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="access.user.password_changed",
+                resource_type="user",
+                resource_id=actor.username,
+                details={"sessions_revoked": True},
+            )
         return {
             "user": self._serialize_user(updated),
             "access_token": token,
@@ -1419,6 +1503,7 @@ class AccessControlService:
         *,
         user_agent: str = "",
         client_host: str = "",
+        tx: Any | None = None,
     ) -> dict[str, Any]:
         username = str(payload["sub"])
         jti = str(payload["jti"])
@@ -1433,7 +1518,7 @@ class AccessControlService:
             "user_agent": self._clean_session_text(user_agent, MAX_USER_AGENT_LENGTH),
             "client_host": self._clean_session_text(client_host, MAX_CLIENT_HOST_LENGTH),
         }
-        self.state.mutate(
+        (tx if tx is not None else self.state).mutate(
             SESSIONS_NAMESPACE,
             self._session_key(username, jti),
             lambda current: record if not current else current,
@@ -1441,14 +1526,19 @@ class AccessControlService:
         return record
 
     def _user_session_rows(
-        self, username: str, *, limit: int = SESSION_SCAN_LIMIT
+        self,
+        username: str,
+        *,
+        limit: int = SESSION_SCAN_LIMIT,
+        tx: Any | None = None,
     ) -> list[tuple[str, dict[str, Any]]]:
         rows: list[tuple[str, dict[str, Any]]] = []
         after = ""
         prefix = f"{username}:"
         page_limit = min(500, max(1, int(limit)))
+        reader = tx if tx is not None else self.state
         while len(rows) < limit:
-            page = self.state.query(
+            page = reader.query(
                 SESSIONS_NAMESPACE, prefix=prefix, after=after, limit=page_limit
             )
             if not page:
@@ -1464,10 +1554,10 @@ class AccessControlService:
                 break
         return rows
 
-    def _delete_user_sessions(self, username: str) -> int:
+    def _delete_user_sessions(self, username: str, *, tx: Any | None = None) -> int:
         removed = 0
-        for key, _record in self._user_session_rows(username):
-            if self.state.delete(SESSIONS_NAMESPACE, key):
+        for key, _record in self._user_session_rows(username, tx=tx):
+            if (tx if tx is not None else self.state).delete(SESSIONS_NAMESPACE, key):
                 removed += 1
         return removed
 
@@ -1477,22 +1567,26 @@ class AccessControlService:
         *,
         now_epoch: int,
         current_version: int | None = None,
+        tx: Any | None = None,
     ) -> None:
-        for key, record in self._user_session_rows(username):
+        target = tx if tx is not None else self.state
+        for key, record in self._user_session_rows(username, tx=tx):
             try:
                 expires_at = int(record.get("expires_at") or 0)
                 version = int(record.get("session_version") or 0)
             except (TypeError, ValueError):
-                self.state.delete(SESSIONS_NAMESPACE, key)
+                target.delete(SESSIONS_NAMESPACE, key)
                 continue
             if expires_at <= now_epoch or (
                 current_version is not None and version != current_version
             ):
-                self.state.delete(SESSIONS_NAMESPACE, key)
+                target.delete(SESSIONS_NAMESPACE, key)
 
-    def _cap_user_sessions(self, username: str, *, protected_jti: str) -> int:
+    def _cap_user_sessions(
+        self, username: str, *, protected_jti: str, tx: Any | None = None
+    ) -> int:
         """Keep at most MAX_SESSIONS_PER_USER live rows, never evicting the new login."""
-        rows = self._user_session_rows(username)
+        rows = self._user_session_rows(username, tx=tx)
         if len(rows) <= MAX_SESSIONS_PER_USER:
             return 0
         ordered = sorted(
@@ -1509,7 +1603,7 @@ class AccessControlService:
                 break
             if str(record.get("id") or "") == protected_jti:
                 continue
-            if self.state.delete(SESSIONS_NAMESPACE, key):
+            if (tx if tx is not None else self.state).delete(SESSIONS_NAMESPACE, key):
                 removed += 1
                 excess -= 1
         return removed
@@ -1677,15 +1771,20 @@ class AccessControlService:
             if latest_user is not None:
                 self._assert_actor_covers_target(actor, self._principal_from_user(latest_user))
 
-        if not self.state.delete(SESSIONS_NAMESPACE, key, guard=recheck_target):
-            raise NotFoundError("Session not found", code="session_not_found")
-        self.audit.append(
-            actor=actor.id,
-            action="access.session.revoked",
-            resource_type="session",
-            resource_id=session_id,
-            details={"username": session_owner, "self_revoked": actor.username == session_owner},
-        )
+        with self.state.transaction() as tx:
+            if not tx.delete(SESSIONS_NAMESPACE, key, guard=recheck_target):
+                raise NotFoundError("Session not found", code="session_not_found")
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="access.session.revoked",
+                resource_type="session",
+                resource_id=session_id,
+                details={
+                    "username": session_owner,
+                    "self_revoked": actor.username == session_owner,
+                },
+            )
         return {"revoked": True, "session_id": session_id, "username": session_owner}
 
     def authenticate(
@@ -1696,6 +1795,7 @@ class AccessControlService:
         now: float | None = None,
         user_agent: str = "",
         client_host: str = "",
+        audit_login: bool = False,
     ) -> dict[str, Any] | None:
         if (
             not isinstance(username, str)
@@ -1716,15 +1816,9 @@ class AccessControlService:
         if not isinstance(user, dict) or not valid or not user.get("active"):
             return None
         current = time.time() if now is None else float(now)
+        if self._temporary_password_expired(user, now_epoch=int(current)):
+            return None
         session_version = int(user.get("session_version") or 1)
-        self._prune_user_sessions(
-            normalized, now_epoch=int(current), current_version=session_version
-        )
-        token, expires_at, payload = self.signer.issue_with_claims(
-            normalized, int(user.get("session_version") or 1), now=current
-        )
-        self._store_session(payload, user_agent=user_agent, client_host=client_host)
-        self._cap_user_sessions(normalized, protected_jti=str(payload["jti"]))
         login_at = utc_now_iso(current)
 
         def record_login(old: dict[str, Any]) -> dict[str, Any]:
@@ -1734,7 +1828,36 @@ class AccessControlService:
             updated["last_login_at"] = login_at
             return updated
 
-        fresh = self.state.mutate(USERS_NAMESPACE, normalized, record_login)
+        with self.state.transaction() as tx:
+            # Session creation, pruning/eviction and the login audit row are
+            # one commit. A failed audit append cannot leave a usable orphan
+            # session after the HTTP client sees an error.
+            self._prune_user_sessions(
+                normalized,
+                now_epoch=int(current),
+                current_version=session_version,
+                tx=tx,
+            )
+            token, expires_at, payload = self.signer.issue_with_claims(
+                normalized, session_version, now=current
+            )
+            self._store_session(
+                payload,
+                user_agent=user_agent,
+                client_host=client_host,
+                tx=tx,
+            )
+            self._cap_user_sessions(normalized, protected_jti=str(payload["jti"]), tx=tx)
+            fresh = tx.mutate(USERS_NAMESPACE, normalized, record_login)
+            if audit_login:
+                self.audit.append_in(
+                    tx,
+                    actor=normalized,
+                    action="auth.login",
+                    resource_type="session",
+                    resource_id=normalized,
+                    details={"method": "directory_password", "auth_mode": "rbac"},
+                )
         return {
             "principal": self._principal_from_user(fresh or user),
             "access_token": token,
@@ -1745,6 +1868,7 @@ class AccessControlService:
             "display_name": str((fresh or user).get("display_name") or normalized),
             "session_id": payload["jti"],
             "must_change_password": bool((fresh or user).get("must_change_password")),
+            "temporary_password_expires_at": self._temporary_password_expiry(fresh or user),
         }
 
     def verify_session(self, token: object, *, now: float | None = None) -> Principal | None:
@@ -1755,6 +1879,9 @@ class AccessControlService:
         if user is None or not user.get("active"):
             return None
         if int(user.get("session_version") or 1) != int(payload["ver"]):
+            return None
+        current = time.time() if now is None else float(now)
+        if self._temporary_password_expired(user, now_epoch=int(current)):
             return None
         jti = str(payload["jti"])
         session = self.state.get(SESSIONS_NAMESPACE, self._session_key(str(payload["sub"]), jti))
@@ -1786,15 +1913,17 @@ class AccessControlService:
             return 0
         jti = str(payload["jti"])
         key = self._session_key(username, jti)
-        if not self.state.delete(SESSIONS_NAMESPACE, key):
-            return 0
-        self.audit.append(
-            actor=username,
-            action="auth.logout",
-            resource_type="session",
-            resource_id=jti,
-            details={"method": "directory_session", "scope": "single_session"},
-        )
+        with self.state.transaction() as tx:
+            if not tx.delete(SESSIONS_NAMESPACE, key):
+                return 0
+            self.audit.append_in(
+                tx,
+                actor=username,
+                action="auth.logout",
+                resource_type="session",
+                resource_id=jti,
+                details={"method": "directory_session", "scope": "single_session"},
+            )
         return 1
 
     # ── role administration ───────────────────────────────────────────
@@ -1856,14 +1985,16 @@ class AccessControlService:
                 raise ConflictError("Role id already exists", code="role_exists")
             return record
 
-        self.state.mutate(ROLES_NAMESPACE, role_id, create)
-        self.audit.append(
-            actor=actor.id,
-            action="access.role.created",
-            resource_type="role",
-            resource_id=role_id,
-            details={"name": clean_name, "permissions": perms},
-        )
+        with self.state.transaction() as tx:
+            tx.mutate(ROLES_NAMESPACE, role_id, create)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="access.role.created",
+                resource_type="role",
+                resource_id=role_id,
+                details={"name": clean_name, "permissions": perms},
+            )
         return self.get_role(role_id) or {
             **record,
             "built_in": False,
@@ -1958,18 +2089,20 @@ class AccessControlService:
             )
             return updated
 
-        self.state.mutate(ROLES_NAMESPACE, role_id, change)
-        self.audit.append(
-            actor=actor.id,
-            action="access.role.updated",
-            resource_type="role",
-            resource_id=role_id,
-            details={
-                "name": new_name,
-                "permissions": new_permissions,
-                "permissions_changed": new_permissions != existing["permissions"],
-            },
-        )
+        with self.state.transaction() as tx:
+            tx.mutate(ROLES_NAMESPACE, role_id, change)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="access.role.updated",
+                resource_type="role",
+                resource_id=role_id,
+                details={
+                    "name": new_name,
+                    "permissions": new_permissions,
+                    "permissions_changed": new_permissions != existing["permissions"],
+                },
+            )
         return self.get_role(role_id) or {}
 
     def delete_role(self, actor: Principal, role_id: str) -> dict[str, Any]:
@@ -2006,15 +2139,17 @@ class AccessControlService:
                         details={"role_id": role_id},
                     )
 
-        if not self.state.delete(ROLES_NAMESPACE, role_id, guard=ensure_unassigned):
-            raise NotFoundError("Role not found", code="role_not_found")
-        self.audit.append(
-            actor=actor.id,
-            action="access.role.deleted",
-            resource_type="role",
-            resource_id=role_id,
-            details={"name": existing["name"]},
-        )
+        with self.state.transaction() as tx:
+            if not tx.delete(ROLES_NAMESPACE, role_id, guard=ensure_unassigned):
+                raise NotFoundError("Role not found", code="role_not_found")
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="access.role.deleted",
+                resource_type="role",
+                resource_id=role_id,
+                details={"name": existing["name"]},
+            )
         return {"deleted": True, "role_id": role_id}
 
     def overview(self, actor: Principal) -> dict[str, Any]:
@@ -2049,9 +2184,12 @@ __all__ = [
     "BUILTIN_ROLES",
     "BUILTIN_ROLE_MAP",
     "DEFAULT_PASSWORD_ITERATIONS",
+    "DEFAULT_TEMPORARY_PASSWORD_TTL_SECONDS",
     "ENTERPRISE_TOKEN_PREFIX",
     "EnterpriseSessionSigner",
     "MAX_SESSIONS_PER_USER",
+    "MAX_TEMPORARY_PASSWORD_TTL_SECONDS",
+    "MIN_TEMPORARY_PASSWORD_TTL_SECONDS",
     "PERMISSIONS",
     "PERMISSION_BY_CODE",
     "PERMISSION_CODES",
@@ -2064,6 +2202,7 @@ __all__ = [
     "generate_temporary_password",
     "hash_password",
     "parse_session_ttl",
+    "parse_temporary_password_ttl",
     "validate_password",
     "verify_password",
 ]

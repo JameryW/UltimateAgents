@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   AuthTimeoutError,
+  FORCED_PASSWORD_ROUTE_HASH,
   authLoginErrorMessage,
   authStatusErrorMessage,
   fetchGatewayCapability,
@@ -62,6 +63,7 @@ test("auth status parser requires both boolean flags", () => {
 });
 
 test("login response parser maps the signed session and gateway capability", () => {
+  assert.equal(FORCED_PASSWORD_ROUTE_HASH, "#/dashboard/enterprise");
   const outcome = parseLoginResponse(SESSION_PAYLOAD, 200);
   assert.equal(outcome.ok, true);
   assert.equal(outcome.session.accessToken, "ucs1.header.signature");
@@ -87,6 +89,27 @@ test("login response parser maps the signed session and gateway capability", () 
   );
   assert.equal(forcedRotation.ok, true);
   assert.equal(forcedRotation.session.mustChangePassword, true);
+  assert.equal(forcedRotation.session.temporaryPasswordExpiresAt, undefined);
+  const withDeadline = parseLoginResponse(
+    {
+      ...SESSION_PAYLOAD,
+      gateway_access_token: null,
+      auth_mode: "rbac",
+      must_change_password: true,
+      temporary_password_expires_at: 1_800_000_900,
+    },
+    200,
+  );
+  assert.equal(withDeadline.ok, true);
+  assert.equal(withDeadline.session.mustChangePassword, true);
+  assert.equal(withDeadline.session.temporaryPasswordExpiresAt, 1_800_000_900);
+  assert.equal(
+    parseLoginResponse(
+      { ...SESSION_PAYLOAD, temporary_password_expires_at: "later" },
+      200,
+    ).session.temporaryPasswordExpiresAt,
+    undefined,
+  );
   assert.equal(
     parseLoginResponse(
       { ...SESSION_PAYLOAD, must_change_password: "yes" },

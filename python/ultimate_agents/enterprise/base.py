@@ -194,6 +194,7 @@ class AuditLog:
         project_id: str = "",
         details: Mapping[str, Any] | None = None,
         at: str | None = None,
+        tx: Any | None = None,
     ) -> dict[str, Any]:
         now_ns = int(self._clock())
         now_sec = now_ns / 1_000_000_000.0
@@ -215,8 +216,13 @@ class AuditLog:
         def put(_current: dict[str, Any]) -> dict[str, Any]:
             return record
 
-        self.state.mutate(self.namespace, key, put)
+        (tx if tx is not None else self.state).mutate(self.namespace, key, put)
         return dict(record)
+
+    def append_in(self, tx: Any, **kwargs: Any) -> dict[str, Any]:
+        """Append as part of a caller-owned RuntimeState transaction."""
+
+        return self.append(tx=tx, **kwargs)
 
     def safe_append(self, **kwargs: Any) -> dict[str, Any] | None:
         """Best-effort audit for request guards that must not fail closed into 500."""

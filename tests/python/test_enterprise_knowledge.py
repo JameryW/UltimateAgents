@@ -765,12 +765,12 @@ def test_delete_rechecks_lifecycle_under_the_delete_transaction(services, monkey
     )
     entry_id = created["entry"]["id"]
     owner = _owner(services)
-    original_delete = services.state.delete
+    original_transaction = services.state.transaction
     raced = False
 
-    def publish_before_delete(namespace, key, **kwargs):
+    def publish_before_delete_transaction():
         nonlocal raced
-        if namespace == "enterprise_knowledge_entries" and key == entry_id and not raced:
+        if not raced:
             raced = True
             # Simulate another reviewer publishing after delete_entry's initial
             # permission/lifecycle snapshot but before its delete transaction.
@@ -779,9 +779,9 @@ def test_delete_rechecks_lifecycle_under_the_delete_transaction(services, monkey
                 owner, entry_id, decision="approve", note="Ready", expected_version=1
             )
             services.knowledge.publish_revision(owner, entry_id, expected_version=1)
-        return original_delete(namespace, key, **kwargs)
+        return original_transaction()
 
-    monkeypatch.setattr(services.state, "delete", publish_before_delete)
+    monkeypatch.setattr(services.state, "transaction", publish_before_delete_transaction)
     with pytest.raises(EnterpriseError) as blocked:
         services.knowledge.delete_entry(alice, entry_id)
     assert raced is True
@@ -789,3 +789,39 @@ def test_delete_rechecks_lifecycle_under_the_delete_transaction(services, monkey
     still_there = services.knowledge.get_entry(owner, entry_id)
     assert still_there["entry"]["status"] == "published"
     assert still_there["entry"]["published_version"] == 1
+
+
+def test_knowledge_mutation_and_audit_event_commit_or_rollback_together(services, monkeypatch):
+    owner = _owner(services)
+    original_append = services.audit.append
+
+    def failing_audit(*args, **kwargs):
+        if kwargs.get("action") == "knowledge.entry.created":
+            raise RuntimeError("simulated audit storage failure")
+        return original_append(*args, **kwargs)
+
+    monkeypatch.setattr(services.audit, "append", failing_audit)
+    with pytest.raises(RuntimeError):
+        services.knowledge.create_entry(
+            owner, project_id="atlas", title="Atomic draft", content="Must roll back."
+        )
+    assert services.knowledge.list_entries(owner)["total"] == 0
+
+    monkeypatch.setattr(services.audit, "append", original_append)
+    created = services.knowledge.create_entry(
+        owner, project_id="atlas", title="Atomic draft", content="Original content."
+    )
+    entry_id = created["entry"]["id"]
+
+    def failing_update(*args, **kwargs):
+        if kwargs.get("action") == "knowledge.entry.updated":
+            raise RuntimeError("simulated audit storage failure")
+        return original_append(*args, **kwargs)
+
+    monkeypatch.setattr(services.audit, "append", failing_update)
+    with pytest.raises(RuntimeError):
+        services.knowledge.update_entry(owner, entry_id, title="Changed title")
+    current = services.knowledge.get_entry(owner, entry_id)
+    assert current["revision"]["title"] == "Atomic draft"
+    assert current["revision"]["content"] == "Original content."
+    assert current["revision"]["version"] == 1

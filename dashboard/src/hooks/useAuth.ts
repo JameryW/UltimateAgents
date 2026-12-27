@@ -15,6 +15,7 @@ import {
   AUTH_LOGIN_TIMEOUT_MS,
   AUTH_SESSION_EXPIRED_MESSAGE,
   AUTH_STATUS_TIMEOUT_MS,
+  FORCED_PASSWORD_ROUTE_HASH,
   authLoginErrorMessage,
   authStatusErrorMessage,
   fetchGatewayCapability,
@@ -171,6 +172,17 @@ export function useAuth(): AuthState {
       return false;
     }
     const expiryMs = sessionExpiryMs(outcome.session);
+    const temporaryPasswordExpiryMs =
+      typeof outcome.session.temporaryPasswordExpiresAt === "number"
+      && Number.isFinite(outcome.session.temporaryPasswordExpiresAt)
+      && outcome.session.temporaryPasswordExpiresAt > 0
+        ? outcome.session.temporaryPasswordExpiresAt * 1000
+        : null;
+    const effectiveExpiryMs = temporaryPasswordExpiryMs !== null
+      ? expiryMs === null
+        ? temporaryPasswordExpiryMs
+        : Math.min(expiryMs, temporaryPasswordExpiryMs)
+      : expiryMs;
     const gatewayExpiryMs = outcome.session.gatewayAccessToken
       ? sessionExpiryMs({
           expiresAt: outcome.session.gatewayExpiresAt,
@@ -180,11 +192,23 @@ export function useAuth(): AuthState {
     storeSession(
       outcome.session.accessToken,
       outcome.session.gatewayAccessToken,
-      expiryMs,
+      effectiveExpiryMs,
       gatewayExpiryMs,
+      temporaryPasswordExpiryMs,
     );
+    if (
+      outcome.session.mustChangePassword
+      && typeof window !== "undefined"
+      && window.location.hash !== FORCED_PASSWORD_ROUTE_HASH
+    ) {
+      // Login may be initiated from the default dashboard overview. Route
+      // generated-credential holders straight to the enterprise onboarding
+      // panel so they immediately see the forced password form rather than
+      // permission errors. Hash-only updates stay inside the SPA.
+      window.location.hash = FORCED_PASSWORD_ROUTE_HASH;
+    }
     setToken(outcome.session.accessToken);
-    setExpiresAt(expiryMs);
+    setExpiresAt(effectiveExpiryMs);
     setGatewayExpiresAt(gatewayExpiryMs);
     setExpiresIn(outcome.session.expiresIn > 0 ? outcome.session.expiresIn : null);
     setLoginError(null);

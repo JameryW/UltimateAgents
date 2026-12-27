@@ -21,6 +21,8 @@ export interface LoginSession {
     username: string;
     /** Generated temporary credentials must be rotated before other APIs work. */
     mustChangePassword?: boolean;
+    /** Absolute Unix-seconds deadline for a generated temporary password. */
+    temporaryPasswordExpiresAt?: number;
 }
 
 export type LoginOutcome =
@@ -31,6 +33,8 @@ export type LoginOutcome =
 export const AUTH_REQUEST_TIMEOUT_MS = 10_000;
 export const AUTH_STATUS_TIMEOUT_MS = AUTH_REQUEST_TIMEOUT_MS;
 export const AUTH_LOGIN_TIMEOUT_MS = AUTH_REQUEST_TIMEOUT_MS;
+/** First-login onboarding route for accounts holding generated credentials. */
+export const FORCED_PASSWORD_ROUTE_HASH = "#/dashboard/enterprise";
 
 export type AuthOperation = "status" | "login" | "gateway";
 
@@ -180,6 +184,13 @@ export function parseLoginResponse(value: unknown, status: number): LoginOutcome
       typeof gatewayExpiresValue === "number" && Number.isFinite(gatewayExpiresValue)
         ? gatewayExpiresValue
         : null;
+    const temporaryExpiresValue = root?.temporary_password_expires_at;
+    const temporaryPasswordExpiresAt =
+      typeof temporaryExpiresValue === "number"
+      && Number.isFinite(temporaryExpiresValue)
+      && temporaryExpiresValue > 0
+        ? temporaryExpiresValue
+        : null;
     if (!accessToken || !username || expiresIn <= 0 || gatewayAccessToken === null) {
       return { ok: false, code: "malformed_response", message: "登录服务返回了无效的会话，请重试" };
     }
@@ -194,6 +205,7 @@ export function parseLoginResponse(value: unknown, status: number): LoginOutcome
         expiresAt,
         username,
         ...(root?.must_change_password === true ? { mustChangePassword: true } : {}),
+        ...(temporaryPasswordExpiresAt !== null ? { temporaryPasswordExpiresAt } : {}),
       },
     };
   }

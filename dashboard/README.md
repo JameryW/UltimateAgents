@@ -279,10 +279,22 @@ changes against `/dashboard/api/enterprise/*`.
   enforces anti-escalation and self-lockout rules; the UI mirrors them.
 - **Generated temporary-password onboarding**: creating a user without a
   password or resetting one with a generated value marks
-  `must_change_password` on the account. The login response includes it, and
-  the next Dashboard visit renders a single forced `PASSWORD CHANGE REQUIRED`
+  `must_change_password` on the account with a 72-hour default deadline
+  (`UC_TEMPORARY_PASSWORD_TTL_SECONDS`, 5-minute–90-day clamp). The login
+  response includes both `must_change_password` and
+  `temporary_password_expires_at`; expired credentials and already-issued
+  forced sessions are rejected, while admin reset reissues a fresh deadline.
+  Logging in from the ordinary `#/dashboard` root sets
+  `FORCED_PASSWORD_ROUTE_HASH` (`#/dashboard/enterprise`) from `useAuth` before
+  the dashboard mounts. `parseLoginResponse` also exposes the absolute
+  `temporaryPasswordExpiresAt`; `storeSession` persists it under
+  `uc_temporary_password_expires_at` only for `uce1.…` tokens, and `useAuth`
+  sets its expiry timer to the earlier of token and temporary deadline.
+  `sessionExpiry` does the same for reloads, so an expired generated credential
+  clears the local session even if the signed bearer would still be valid;
+  rotation removes the deadline key. The next screen renders a single forced `PASSWORD CHANGE REQUIRED`
   form (auto-focused temporary-password field, no cancel/close, no tabs or data
-  requests) with an explicit explanation that all other governance/task APIs
+  requests), shows the temporary deadline and explains that all other governance/task APIs
   return `403 password_change_required`. Successful rotation stores the new
   bearer, calls `notifyAuthSessionUpdated`, clears the flag in state and reveals
   the user's authorized tabs. `App` includes `sessionKey` in its dashboard

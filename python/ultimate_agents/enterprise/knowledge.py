@@ -880,15 +880,17 @@ class KnowledgeBaseService:
                 raise ConflictError("Knowledge entry id already exists", code="entry_exists")
             return entry
 
-        created = self.state.mutate(ENTRIES_NAMESPACE, entry_id, create)
-        self.audit.append(
-            actor=actor.id,
-            action="knowledge.entry.created",
-            resource_type="knowledge_entry",
-            resource_id=entry_id,
-            project_id=project,
-            details={"title": clean_title, "version": 1, "tags": clean_tags},
-        )
+        with self.state.transaction() as tx:
+            created = tx.mutate(ENTRIES_NAMESPACE, entry_id, create)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="knowledge.entry.created",
+                resource_type="knowledge_entry",
+                resource_id=entry_id,
+                project_id=project,
+                details={"title": clean_title, "version": 1, "tags": clean_tags},
+            )
         return self._detail(actor, _valid_entry(created, entry_id) or entry)
 
     def update_entry(
@@ -1022,20 +1024,22 @@ class KnowledgeBaseService:
             entry["state"] = _derive_state(entry)
             return entry
 
-        updated = self.state.mutate(ENTRIES_NAMESPACE, entry_id, change)
-        self.audit.append(
-            actor=actor.id,
-            action="knowledge.entry.updated",
-            resource_type="knowledge_entry",
-            resource_id=entry_id,
-            project_id=existing["project_id"],
-            details={
-                "version": mode["version"],
-                "created_new_revision": mode["created_new"],
-                "fields": sorted(changes),
-                "status": "draft",
-            },
-        )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(ENTRIES_NAMESPACE, entry_id, change)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="knowledge.entry.updated",
+                resource_type="knowledge_entry",
+                resource_id=entry_id,
+                project_id=existing["project_id"],
+                details={
+                    "version": mode["version"],
+                    "created_new_revision": mode["created_new"],
+                    "fields": sorted(changes),
+                    "status": "draft",
+                },
+            )
         return self._detail(actor, _valid_entry(updated, entry_id) or existing)
 
     def submit_review(
@@ -1083,15 +1087,17 @@ class KnowledgeBaseService:
             entry["state"] = _derive_state(entry)
             return entry
 
-        updated = self.state.mutate(ENTRIES_NAMESPACE, entry_id, change)
-        self.audit.append(
-            actor=actor.id,
-            action="knowledge.revision.submitted",
-            resource_type="knowledge_entry",
-            resource_id=entry_id,
-            project_id=existing["project_id"],
-            details={"version": int(updated["latest_version"])},
-        )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(ENTRIES_NAMESPACE, entry_id, change)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="knowledge.revision.submitted",
+                resource_type="knowledge_entry",
+                resource_id=entry_id,
+                project_id=existing["project_id"],
+                details={"version": int(updated["latest_version"])},
+            )
         return self._detail(actor, _valid_entry(updated, entry_id) or existing)
 
     def withdraw_review(
@@ -1159,15 +1165,17 @@ class KnowledgeBaseService:
             entry["state"] = _derive_state(entry)
             return entry
 
-        updated = self.state.mutate(ENTRIES_NAMESPACE, entry_id, change)
-        self.audit.append(
-            actor=actor.id,
-            action="knowledge.revision.withdrawn",
-            resource_type="knowledge_entry",
-            resource_id=entry_id,
-            project_id=existing["project_id"],
-            details={"version": int(updated["latest_version"])},
-        )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(ENTRIES_NAMESPACE, entry_id, change)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="knowledge.revision.withdrawn",
+                resource_type="knowledge_entry",
+                resource_id=entry_id,
+                project_id=existing["project_id"],
+                details={"version": int(updated["latest_version"])},
+            )
         return self._detail(actor, _valid_entry(updated, entry_id) or existing)
 
     def review_revision(
@@ -1250,20 +1258,22 @@ class KnowledgeBaseService:
             reviewed_version["version"] = int(version)
             return entry
 
-        updated = self.state.mutate(ENTRIES_NAMESPACE, entry_id, change)
-        self.audit.append(
-            actor=actor.id,
-            action="knowledge.revision.approved"
-            if decision == "approve"
-            else "knowledge.revision.rejected",
-            resource_type="knowledge_entry",
-            resource_id=entry_id,
-            project_id=existing["project_id"],
-            details={
-                "version": reviewed_version.get("version", int(updated["latest_version"])),
-                "note": clean_note,
-            },
-        )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(ENTRIES_NAMESPACE, entry_id, change)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="knowledge.revision.approved"
+                if decision == "approve"
+                else "knowledge.revision.rejected",
+                resource_type="knowledge_entry",
+                resource_id=entry_id,
+                project_id=existing["project_id"],
+                details={
+                    "version": reviewed_version.get("version", int(updated["latest_version"])),
+                    "note": clean_note,
+                },
+            )
         return self._detail(actor, _valid_entry(updated, entry_id) or existing)
 
     def publish_revision(
@@ -1331,15 +1341,17 @@ class KnowledgeBaseService:
             published_info.update({"version": int(version), "previous_version": previous_version})
             return entry
 
-        updated = self.state.mutate(ENTRIES_NAMESPACE, entry_id, change)
-        self.audit.append(
-            actor=actor.id,
-            action="knowledge.revision.published",
-            resource_type="knowledge_entry",
-            resource_id=entry_id,
-            project_id=existing["project_id"],
-            details=published_info,
-        )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(ENTRIES_NAMESPACE, entry_id, change)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="knowledge.revision.published",
+                resource_type="knowledge_entry",
+                resource_id=entry_id,
+                project_id=existing["project_id"],
+                details=published_info,
+            )
         return self._detail(actor, _valid_entry(updated, entry_id) or existing)
 
     def archive_entry(
@@ -1419,15 +1431,17 @@ class KnowledgeBaseService:
             archived_info["retracted_version"] = int(published_version)
             return entry
 
-        updated = self.state.mutate(ENTRIES_NAMESPACE, entry_id, change)
-        self.audit.append(
-            actor=actor.id,
-            action="knowledge.entry.archived",
-            resource_type="knowledge_entry",
-            resource_id=entry_id,
-            project_id=existing["project_id"],
-            details={**archived_info, "reason": clean_reason},
-        )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(ENTRIES_NAMESPACE, entry_id, change)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="knowledge.entry.archived",
+                resource_type="knowledge_entry",
+                resource_id=entry_id,
+                project_id=existing["project_id"],
+                details={**archived_info, "reason": clean_reason},
+            )
         return self._detail(actor, _valid_entry(updated, entry_id) or existing)
 
     def restore_entry(
@@ -1495,15 +1509,17 @@ class KnowledgeBaseService:
             restored_info["version"] = int(retracted_version)
             return entry
 
-        updated = self.state.mutate(ENTRIES_NAMESPACE, entry_id, change)
-        self.audit.append(
-            actor=actor.id,
-            action="knowledge.entry.restored",
-            resource_type="knowledge_entry",
-            resource_id=entry_id,
-            project_id=existing["project_id"],
-            details=restored_info,
-        )
+        with self.state.transaction() as tx:
+            updated = tx.mutate(ENTRIES_NAMESPACE, entry_id, change)
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="knowledge.entry.restored",
+                resource_type="knowledge_entry",
+                resource_id=entry_id,
+                project_id=existing["project_id"],
+                details=restored_info,
+            )
         return self._detail(actor, _valid_entry(updated, entry_id) or existing)
 
     def delete_entry(self, actor: Principal, entry_id: str) -> dict[str, Any]:
@@ -1533,16 +1549,21 @@ class KnowledgeBaseService:
         # Re-run every lifecycle check on the locked current row. A publish,
         # archive, or pending-review transition between the permission snapshot
         # and this transaction must reject the delete instead of being erased.
-        if not self.state.delete(ENTRIES_NAMESPACE, entry_id, guard=ensure_deletable):
-            raise NotFoundError("Knowledge entry not found", code="knowledge_entry_not_found")
-        self.audit.append(
-            actor=actor.id,
-            action="knowledge.entry.deleted",
-            resource_type="knowledge_entry",
-            resource_id=entry_id,
-            project_id=existing["project_id"],
-            details={"title": existing["title"], "versions": int(existing.get("max_version") or 1)},
-        )
+        with self.state.transaction() as tx:
+            if not tx.delete(ENTRIES_NAMESPACE, entry_id, guard=ensure_deletable):
+                raise NotFoundError("Knowledge entry not found", code="knowledge_entry_not_found")
+            self.audit.append_in(
+                tx,
+                actor=actor.id,
+                action="knowledge.entry.deleted",
+                resource_type="knowledge_entry",
+                resource_id=entry_id,
+                project_id=existing["project_id"],
+                details={
+                    "title": existing["title"],
+                    "versions": int(existing.get("max_version") or 1),
+                },
+            )
         return {"deleted": True, "entry_id": entry_id}
 
 

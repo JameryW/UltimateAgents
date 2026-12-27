@@ -17,6 +17,8 @@ export const DASHBOARD_TOKEN_STORAGE_KEY = "uc_dashboard_token";
 export const GATEWAY_TOKEN_STORAGE_KEY = "uc_gateway_token";
 /** Absolute epoch-millisecond deadline for the signed Dashboard session. */
 export const SESSION_EXPIRES_AT_STORAGE_KEY = "uc_session_expires_at";
+/** Earlier local deadline for an unrotated generated directory credential. */
+export const TEMPORARY_PASSWORD_EXPIRES_AT_STORAGE_KEY = "uc_temporary_password_expires_at";
 /** Absolute epoch-millisecond deadline for the short-lived Gateway capability. */
 export const GATEWAY_EXPIRES_AT_STORAGE_KEY = "uc_gateway_expires_at";
 /** Same-tab notification after a bearer is replaced by password rotation. */
@@ -38,8 +40,9 @@ function storage(): Storage | null {
 function removeSessionKeys(store: Storage): void {
   store.removeItem(DASHBOARD_TOKEN_STORAGE_KEY);
   store.removeItem(GATEWAY_TOKEN_STORAGE_KEY);
-  store.removeItem(SESSION_EXPIRES_AT_STORAGE_KEY);
-  store.removeItem(GATEWAY_EXPIRES_AT_STORAGE_KEY);
+    store.removeItem(SESSION_EXPIRES_AT_STORAGE_KEY);
+    store.removeItem(TEMPORARY_PASSWORD_EXPIRES_AT_STORAGE_KEY);
+    store.removeItem(GATEWAY_EXPIRES_AT_STORAGE_KEY);
 }
 
 function decodeBase64Url(value: string): string | null {
@@ -99,6 +102,17 @@ function readStoredExpiresAt(store: Storage): number | null {
   }
 }
 
+function readTemporaryPasswordExpiresAt(store: Storage): number | null {
+  try {
+    const raw = store.getItem(TEMPORARY_PASSWORD_EXPIRES_AT_STORAGE_KEY);
+    if (!raw) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 function readGatewayExpiresAtMs(store: Storage): number | null {
   try {
     const raw = store.getItem(GATEWAY_EXPIRES_AT_STORAGE_KEY);
@@ -112,7 +126,13 @@ function readGatewayExpiresAtMs(store: Storage): number | null {
 
 function sessionExpiry(store: Storage, token: string | null): number | null {
   const fromToken = readStoredSessionMetadata(token)?.expiresAtMs ?? null;
-  return fromToken ?? readStoredExpiresAt(store);
+  const baseline = fromToken ?? readStoredExpiresAt(store);
+  if (baseline === null) return null;
+  if (token?.startsWith("uce1.")) {
+    const temporaryDeadline = readTemporaryPasswordExpiresAt(store);
+    if (temporaryDeadline !== null) return Math.min(baseline, temporaryDeadline);
+  }
+  return baseline;
 }
 
 function isExpired(store: Storage, token: string | null, nowMs: number = Date.now()): boolean {
@@ -219,6 +239,7 @@ export function storeSession(
   gatewayAccessToken?: string | null,
   expiresAtMs?: number | null,
   gatewayExpiresAtMs?: number | null,
+  temporaryPasswordExpiresAtMs?: number | null,
 ): void {
   try {
     const store = storage();
@@ -230,6 +251,21 @@ export function storeSession(
       : readStoredSessionMetadata(accessToken)?.expiresAtMs ?? null;
     if (expiresAt !== null) store.setItem(SESSION_EXPIRES_AT_STORAGE_KEY, String(Math.trunc(expiresAt)));
     else store.removeItem(SESSION_EXPIRES_AT_STORAGE_KEY);
+    const temporaryPasswordExpiresAt =
+      accessToken.startsWith("uce1.")
+      && typeof temporaryPasswordExpiresAtMs === "number"
+      && Number.isFinite(temporaryPasswordExpiresAtMs)
+      && temporaryPasswordExpiresAtMs > 0
+        ? Math.trunc(temporaryPasswordExpiresAtMs)
+        : null;
+    if (temporaryPasswordExpiresAt !== null) {
+      store.setItem(
+        TEMPORARY_PASSWORD_EXPIRES_AT_STORAGE_KEY,
+        String(temporaryPasswordExpiresAt),
+      );
+    } else {
+      store.removeItem(TEMPORARY_PASSWORD_EXPIRES_AT_STORAGE_KEY);
+    }
     const gatewayExpiresAt =
       gatewayAccessToken && typeof gatewayExpiresAtMs === "number"
       && Number.isFinite(gatewayExpiresAtMs) && gatewayExpiresAtMs > 0

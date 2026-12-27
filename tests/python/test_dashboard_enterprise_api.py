@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import httpx
 import pytest
 from ultimate_agents.dashboard.app import DashboardApp
@@ -102,13 +104,17 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
         )
         assert listed.status_code == 200
         assert listed.json()["items"][0]["username"] == "viewer1"
-        assert "temporary_password" not in str(listed.json())
+        assert "temporary_password" not in listed.json()["items"][0]
+        assert listed.json()["items"][0]["temporary_password_expires_at"] >= int(time.time()) + 60
 
         viewer = await _login(client, "viewer1", temp)
         assert viewer["auth_mode"] == "rbac"
         assert viewer["access_token"].startswith("uce1.")
         assert viewer["gateway_access_token"] is None
         assert viewer["must_change_password"] is True
+        temporary_deadline = viewer["temporary_password_expires_at"]
+        assert isinstance(temporary_deadline, int)
+        assert int(time.time()) < temporary_deadline <= int(time.time()) + 72 * 60 * 60
         token = viewer["access_token"]
         assert (await client.get("/dashboard/api/auth/status", headers=_auth(token))).json()[
             "authenticated"
@@ -117,6 +123,7 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
         assert viewer_me.status_code == 200
         assert viewer_me.json()["auth_mode"] == "rbac"
         assert viewer_me.json()["principal"]["must_change_password"] is True
+        assert viewer_me.json()["principal"]["temporary_password_expires_at"] == temporary_deadline
         assert set(viewer_me.json()["principal"]["permissions"]) == {
             "dashboard.read",
             "tasks.read",
@@ -155,6 +162,7 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
         assert rotated.status_code == 200
         rotated_body = rotated.json()
         assert rotated_body["user"]["must_change_password"] is False
+        assert rotated_body["user"]["temporary_password_expires_at"] is None
         assert rotated_body["access_token"] != token
         assert (
             await client.get("/dashboard/api/enterprise/me", headers=_auth(token))
@@ -163,6 +171,7 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
         rotated_me = await client.get("/dashboard/api/enterprise/me", headers=_auth(token))
         assert rotated_me.status_code == 200
         assert rotated_me.json()["principal"]["must_change_password"] is False
+        assert rotated_me.json()["principal"]["temporary_password_expires_at"] is None
         old_credential = await client.post(
             "/dashboard/api/auth/login",
             json={"username": "viewer1", "password": temp},

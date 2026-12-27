@@ -143,6 +143,34 @@ def test_delete_is_namespace_scoped_version_guarded_and_idempotent(tmp_path):
     assert seen == [{"state": "draft"}]
     assert state.get("alpha", "guarded") is None
 
+    # Multi-record transactions commit together and roll back every write on
+    # any exception (the primitive behind atomic resource + audit mutations).
+    with state.transaction() as tx:
+        tx.mutate("txns", "first", lambda _old: {"value": 1})
+        tx.mutate("txns", "second", lambda _old: {"value": 2})
+        assert tx.get("txns", "first") == {"value": 1}
+    assert state.get("txns", "first") == {"value": 1}
+    assert state.get("txns", "second") == {"value": 2}
+    with pytest.raises(RuntimeError):
+        with state.transaction() as tx:
+            tx.mutate("txns", "first", lambda current: {"value": current["value"] + 10})
+            tx.mutate("txns", "third", lambda _old: {"value": 3})
+            raise RuntimeError("simulated second write failure")
+    assert state.get("txns", "first") == {"value": 1}
+    assert state.get("txns", "third") is None
+    with pytest.raises(RuntimeError):
+        with state.transaction() as tx:
+            tx.mutate("txns", "nested", lambda _old: {"value": 7})
+            # SQLite reads on the same thread see the uncommitted row and must
+            # not commit it by exiting a nested connection context early.
+            assert state.get("txns", "nested") == {"value": 7}
+            assert tx.query("txns", prefix="nest") == [{"key": "nested", "value": 7}]
+            raise RuntimeError("rollback after nested reads")
+    assert state.get("txns", "nested") is None
+    with state.transaction() as tx:
+        assert tx.delete("txns", "second") is True
+    assert state.get("txns", "second") is None
+
     # An unversioned delete removes only the exact namespace/key pair.
     assert state.delete("beta", "same-key") is True
     assert state.records("alpha") == []

@@ -8,12 +8,16 @@ import pytest
 from ultimate_agents.enterprise import EnterpriseError, EnterpriseServices
 from ultimate_agents.enterprise.access import (
     BUILTIN_ROLE_MAP,
+    DEFAULT_TEMPORARY_PASSWORD_TTL_SECONDS,
     ENTERPRISE_TOKEN_PREFIX,
     MAX_SESSIONS_PER_USER,
+    MAX_TEMPORARY_PASSWORD_TTL_SECONDS,
+    MIN_TEMPORARY_PASSWORD_TTL_SECONDS,
     PERMISSION_CODES,
     PERMISSIONS,
     generate_temporary_password,
     parse_session_ttl,
+    parse_temporary_password_ttl,
     validate_password,
 )
 from ultimate_agents.runtime_state import RuntimeState
@@ -478,6 +482,84 @@ def test_session_ttl_parser_and_ttl_clamping():
     assert parse_session_ttl("900") == 900
 
 
+def test_temporary_password_ttl_parser_and_clamping():
+    assert DEFAULT_TEMPORARY_PASSWORD_TTL_SECONDS == 72 * 60 * 60
+    assert parse_temporary_password_ttl(None) == 72 * 60 * 60
+    assert parse_temporary_password_ttl("broken") == 72 * 60 * 60
+    assert parse_temporary_password_ttl("1") == MIN_TEMPORARY_PASSWORD_TTL_SECONDS
+    assert parse_temporary_password_ttl("900") == 900
+    assert parse_temporary_password_ttl("999999999") == MAX_TEMPORARY_PASSWORD_TTL_SECONDS
+
+
+def test_generated_temporary_password_deadline_expiry_reset_and_rotation(services):
+    owner = _owner(services)
+    base = float(int(time.time()))
+    services.access.temporary_password_ttl_seconds = 600
+    created = services.access.create_user(
+        owner,
+        username="expireme",
+        bindings=[{"role_id": "viewer", "projects": ["*"]}],
+        now=base,
+    )
+    temporary = created["temporary_password"]
+    deadline = int(base) + 600
+    assert created["must_change_password"] is True
+    assert created["temporary_password_expires_at"] == deadline
+    stored = services.state.get("enterprise_users", "expireme")
+    assert stored["temporary_password_expires_at"] == deadline
+
+    # Within the deadline the generated credential opens a forced-change session.
+    first = services.access.authenticate("expireme", temporary, now=base + 60)
+    assert first is not None
+    assert first["must_change_password"] is True
+    assert first["temporary_password_expires_at"] == deadline
+    assert first["principal"].temporary_password_expires_at == deadline
+    assert (
+        services.access.serialize_principal(first["principal"])["temporary_password_expires_at"]
+        == deadline
+    )
+    token = first["access_token"]
+    assert services.access.verify_session(token, now=base + 599).username == "expireme"
+
+    # At the deadline both fresh login and an already-issued forced session die.
+    assert services.access.verify_session(token, now=base + 600) is None
+    assert services.access.authenticate("expireme", temporary, now=base + 600) is None
+    assert services.access.authenticate("expireme", temporary, now=base + 601) is None
+
+    # An administrator reset issues a new deadline and invalidates old sessions.
+    reset = services.access.reset_password(owner, "expireme", password=None, now=base + 700)
+    renewed = reset["temporary_password"]
+    renewed_deadline = int(base + 700) + 600
+    assert reset["must_change_password"] is True
+    assert reset["temporary_password_expires_at"] == renewed_deadline
+    assert renewed != temporary
+    assert services.access.verify_session(token, now=base + 701) is None
+    assert services.access.authenticate("expireme", temporary, now=base + 701) is None
+    second = services.access.authenticate("expireme", renewed, now=base + 701)
+    assert second is not None and second["must_change_password"] is True
+    assert second["temporary_password_expires_at"] == renewed_deadline
+
+    # Self rotation clears both the forced flag and the temporary deadline.
+    rotated = services.access.change_own_password(
+        second["principal"],
+        current_password=renewed,
+        new_password="Fresh-Credential!2026",
+    )
+    assert rotated["user"]["must_change_password"] is False
+    assert rotated["user"]["temporary_password_expires_at"] is None
+    settled = services.access.verify_session(rotated["access_token"], now=base + 703)
+    assert settled is not None
+    assert settled.must_change_password is False
+    assert settled.temporary_password_expires_at is None
+
+    # An explicitly chosen admin reset is not temporary and has no deadline.
+    explicit = services.access.reset_password(
+        owner, "expireme", password="Explicit-Admin!Pass9", now=base + 800
+    )
+    assert explicit["must_change_password"] is False
+    assert explicit["temporary_password_expires_at"] is None
+
+
 def test_session_registry_tracks_devices_and_logout_revokes_only_one_session(services):
     _user(
         services,
@@ -677,23 +759,19 @@ def test_delegated_admin_cannot_take_over_target_promoted_during_mutation(servic
         owner, name="High authority", permissions=["tasks.read", "tasks.manage"]
     )
     coord = services.access.authenticate("coord", "Leaders-Only!Pass9")["principal"]
-    original_mutate = services.state.mutate
-    promoted: set[str] = set()
+    original_transaction = services.state.transaction
+    pending_promotions: list[str] = []
 
-    def promote_before_target_write(namespace, key, change, **kwargs):
-        if (
-            namespace == "enterprise_users"
-            and key in ("bob", "carol")
-            and key not in promoted
-            and services.access._get_user(key) is not None
-        ):
-            promoted.add(key)
+    def promote_before_target_write():
+        if pending_promotions:
+            key = pending_promotions.pop(0)
             services.access.update_user(
                 owner, key, bindings=[{"role_id": high_role["id"], "projects": ["*"]}]
             )
-        return original_mutate(namespace, key, change, **kwargs)
+        return original_transaction()
 
-    monkeypatch.setattr(services.state, "mutate", promote_before_target_write)
+    monkeypatch.setattr(services.state, "transaction", promote_before_target_write)
+    pending_promotions.append("bob")
     with pytest.raises(EnterpriseError) as reset_blocked:
         services.access.reset_password(coord, "bob", password="Takeover-High!Pass9")
     assert reset_blocked.value.code == "target_out_of_scope"
@@ -701,6 +779,7 @@ def test_delegated_admin_cannot_take_over_target_promoted_during_mutation(servic
     assert services.access.authenticate("bob", "Takeover-High!Pass9") is None
 
     _user(services, "carol", "knowledge_author", password="In1tial-Draft-Pass!9")
+    pending_promotions.append("carol")
     with pytest.raises(EnterpriseError) as disable_blocked:
         services.access.update_user(coord, "carol", active=False)
     assert disable_blocked.value.code == "target_out_of_scope"
@@ -734,19 +813,19 @@ def test_delegated_admin_cannot_revoke_session_of_concurrently_promoted_target(
     )
     coord = services.access.authenticate("coord", "Leaders-Only!Pass9")["principal"]
     bob_session = services.access.authenticate("bob", "In1tial-Bearer-Pass!9")
-    original_delete = services.state.delete
+    original_transaction = services.state.transaction
     promoted = False
 
-    def promote_before_session_delete(namespace, key, **kwargs):
+    def promote_before_session_delete():
         nonlocal promoted
-        if namespace == "enterprise_sessions" and not promoted:
+        if not promoted:
             promoted = True
             services.access.update_user(
                 owner, "bob", bindings=[{"role_id": high_role["id"], "projects": ["*"]}]
             )
-        return original_delete(namespace, key, **kwargs)
+        return original_transaction()
 
-    monkeypatch.setattr(services.state, "delete", promote_before_session_delete)
+    monkeypatch.setattr(services.state, "transaction", promote_before_session_delete)
     with pytest.raises(EnterpriseError) as blocked:
         services.access.revoke_session(coord, bob_session["session_id"])
     assert promoted is True
@@ -803,3 +882,59 @@ def test_session_listing_paginates_without_losing_or_repeating_devices(services)
         with pytest.raises(EnterpriseError) as invalid:
             services.access.list_sessions(owner, cursor=bad_cursor, now=base + 20)
         assert invalid.value.code == "invalid_cursor"
+
+
+def test_access_mutations_and_audit_commit_or_rollback_together(services, monkeypatch):
+    owner = _owner(services)
+    original_append = services.audit.append
+
+    def fail_action(action: str):
+        def failing(*args, **kwargs):
+            if kwargs.get("tx") is not None and kwargs.get("action") == action:
+                raise RuntimeError("simulated audit storage failure")
+            return original_append(*args, **kwargs)
+
+        return failing
+
+    monkeypatch.setattr(services.audit, "append", fail_action("access.user.created"))
+    with pytest.raises(RuntimeError):
+        services.access.create_user(
+            owner,
+            username="ghost",
+            display_name="Ghost",
+            bindings=[{"role_id": "viewer", "projects": ["*"]}],
+        )
+    assert services.access._get_user("ghost") is None
+
+    monkeypatch.setattr(services.audit, "append", original_append)
+    _, password = _user(services, "rita", "viewer", password="Rev1ew-Strong!Pass")
+    original_login = services.access.authenticate("rita", password)
+    assert original_login is not None
+    original_session_count = len(services.access._user_session_rows("rita"))
+
+    monkeypatch.setattr(services.audit, "append", fail_action("access.user.password_reset"))
+    with pytest.raises(RuntimeError):
+        services.access.reset_password(owner, "rita", password="Different-Strong!Pass9")
+    # Password, generation, existing devices and audit all rolled back together.
+    assert services.access.authenticate("rita", password) is not None
+    assert services.access.authenticate("rita", "Different-Strong!Pass9") is None
+    assert services.access.verify_session(original_login["access_token"]) is not None
+    # The successful authentication above added one session; the failed reset
+    # must not have deleted the pre-existing one or changed its generation.
+    assert len(services.access._user_session_rows("rita")) == original_session_count + 1
+    services.access.revoke_user_sessions(owner, "rita")
+    relogin = services.access.authenticate("rita", password)
+    assert relogin is not None
+    count_before_failed_login = len(services.access._user_session_rows("rita"))
+
+    monkeypatch.setattr(services.audit, "append", fail_action("auth.login"))
+    with pytest.raises(RuntimeError):
+        services.access.authenticate("rita", password, audit_login=True)
+    assert len(services.access._user_session_rows("rita")) == count_before_failed_login
+
+    monkeypatch.setattr(services.audit, "append", original_append)
+    fresh = services.access.authenticate("rita", password, audit_login=True)
+    assert fresh is not None
+    assert services.access.verify_session(fresh["access_token"]) is not None
+    events = services.audit.list(action="auth.login", limit=10)
+    assert any(event["action"] == "auth.login" for event in events["items"])

@@ -79,6 +79,7 @@ export function EnterpriseGovernancePanel() {
         "",
         rotated.expires_at * 1000,
         null,
+        null,
       );
       notifyAuthSessionUpdated({
         expiresAtMs: rotated.expires_at * 1000,
@@ -123,6 +124,15 @@ export function EnterpriseGovernancePanel() {
   }
 
   const principal = me.principal;
+  const temporaryPasswordDeadline = passwordForced && principal.temporary_password_expires_at
+    ? new Date(principal.temporary_password_expires_at * 1000).toLocaleString("zh-CN", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+    : "";
   const permissions = new Set(principal.permissions);
   const owner = principal.kind === "owner";
   const canAccess = owner || permissions.has("access.read");
@@ -182,7 +192,7 @@ export function EnterpriseGovernancePanel() {
             <div><span className="ent-editor-kicker">{passwordForced ? "PASSWORD CHANGE REQUIRED" : "SELF-SERVICE CREDENTIAL"}</span><h3>{passwordForced ? "首次登录：请先设置自己的密码" : "修改我的密码"}</h3></div>
             {!passwordForced ? <button type="button" className="ent-icon-btn" onClick={() => setPasswordOpen(false)} aria-label="关闭修改密码">×</button> : null}
           </div>
-          <p className="ent-field-hint">{passwordForced ? "管理员交付的初始/临时密码仅用于首次登录。完成改密前只能访问本页面与退出登录，其他治理 API 均返回 403。 " : ""}至少 12 个字符，包含大写、小写、数字、符号中的至少三类，且不能包含用户名。更新成功后所有旧会话立即失效，当前浏览器自动换用新会话。</p>
+          <p className="ent-field-hint">{passwordForced ? `管理员交付的初始/临时密码仅用于首次登录${temporaryPasswordDeadline ? `（有效期至 ${temporaryPasswordDeadline}，逾期需联系管理员重新签发）` : ""}。完成改密前只能访问本页面与退出登录，其他治理 API 均返回 403。 ` : ""}至少 12 个字符，包含大写、小写、数字、符号中的至少三类，且不能包含用户名。更新成功后所有旧会话立即失效，当前浏览器自动换用新会话。</p>
           <div className="ent-form-grid">
             <label className="ent-field"><span>{passwordForced ? "临时密码" : "当前密码"}</span><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required autoFocus={passwordForced} /></label>
             <label className="ent-field"><span>新密码</span><input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required minLength={12} maxLength={256} /></label>

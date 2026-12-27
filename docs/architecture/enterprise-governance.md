@@ -50,7 +50,13 @@ user or resetting a password without an explicit value generates a strong random
 temporary password returned exactly once in that response. Such generated
 credentials set `must_change_password` on the user record; explicit passwords
 chosen by an administrator are not marked temporary. Login responses and
-`/enterprise/me` expose the flag. While it is set the access guard permits only
+`/enterprise/me` expose the flag plus `temporary_password_expires_at`. Generated
+credentials expire **72 hours** by default (`UC_TEMPORARY_PASSWORD_TTL_SECONDS`,
+clamped 5 minutes–90 days). An expired temporary credential is rejected by
+login, and an already-issued forced-change session also becomes invalid at its
+deadline. An administrator reset generates a fresh credential and deadline;
+changing the password, or an explicitly chosen admin reset, clears both. While
+the flag is set the access guard permits only
 identity lookup, self-service password rotation, auth status and logout; every
 other API (including every governance, task and knowledge route) fails closed
 with `403 password_change_required` and an `auth.password_change.required`
@@ -201,6 +207,15 @@ instead of deleting published knowledge. Delegated access mutations and role
 deletion re-check target coverage inside their serialized mutations so a
 concurrently promoted target cannot be taken over from a stale snapshot.
 Legacy tombstones remain readable as absent for migration tolerance.
+`RuntimeState.transaction()` groups multiple locked mutations, deletes and
+audit inserts into one commit (`AuditLog.append_in(tx, …)`); on SQLite nested
+helpers reuse the same connection without committing early, and on PostgreSQL
+reads that must observe the transaction's own writes use `RuntimeTransaction`.
+Access administration, self password rotation, session login/logout/revocation,
+role CRUD and every knowledge mutation now commit their resource changes,
+session deletions/creation and compliance audit row together. If the audit row
+or any related write fails, all of them roll back; a directory login never
+leaves a usable session after an audit failure.
 Knowledge revisions live inside the entry record so status transition, revision
 creation, review metadata, publishing pointer and denormalised summary update in
 one transaction. The record is bounded by content limits (title 200, summary 600,
@@ -354,7 +369,17 @@ permission count and an explicit REST-only RBAC notice for directory sessions.
 * **Temporary-credential onboarding**: directory users created/reset with a
   generated password land on a forced `PASSWORD CHANGE REQUIRED` form with the
   temporary-password field auto-focused, no close/cancel action and no
-  governance tabs or data requests. The form explains the server-side API gate;
+  governance tabs or data requests. The form shows the local deadline and
+  explains that an expired temporary password requires an administrator to
+  reissue it. Logging in from the ordinary `#/dashboard` root automatically
+  routes a generated-credential session to `#/dashboard/enterprise` (via
+  `FORCED_PASSWORD_ROUTE_HASH` in `useAuth`) before rendering the dashboard;
+  the login response also parses the absolute temporary deadline, which
+  `authStorage` persists under `uc_temporary_password_expires_at` for
+  `uce1.…` sessions. `useAuth` caps its effective session deadline at the
+  earlier of token and temporary expiry, so the active page logs out on time
+  and a reload honors the temporary deadline even though the signed token
+  itself lives longer. Rotation clears that stored deadline. The form explains the server-side API gate;
   on success it stores the rotated bearer, publishes the same-tab
   `notifyAuthSessionUpdated` event, clears the local forced flag and reveals
   the user's authorized tabs. The dashboard reset effect includes `sessionKey`
@@ -382,7 +407,8 @@ permission count and an explicit REST-only RBAC notice for directory sessions.
   and `knowledge_manager` bindings.
 * Operational knobs: existing `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD`,
   `DASHBOARD_SESSION_SECRET`, `DASHBOARD_SESSION_TTL_SECONDS`, `UC_DATABASE_URL`,
-  `UC_RUNTIME_STATE_DIR`, `UC_KNOWLEDGE_RETRIEVAL_BUDGET_TOKENS`; new
+  `UC_RUNTIME_STATE_DIR`, `UC_KNOWLEDGE_RETRIEVAL_BUDGET_TOKENS`,
+  `UC_TEMPORARY_PASSWORD_TTL_SECONDS` (default 259200 = 72h); new
   `UC_ENTERPRISE_KB_CONTEXT=0` to opt out of curated KB prompt injection.
   Rotating the environment password invalidates owner and directory sessions;
   deleting a user is intentionally replaced by deactivation for audit history.
@@ -393,11 +419,10 @@ permission count and an explicit REST-only RBAC notice for directory sessions.
 * Known boundaries (intentional): no external IdP/SAML/OIDC/MFA, no per-user
   Gateway gRPC capability, no WORM/HSM guarantee against a database
   superuser, no full-text/vector enterprise search ranking yet, and login failure
-  limiter remains bounded in-process per client address. Access mutations append
-  their compliance audit row in a subsequent RuntimeState transaction rather
-  than one multi-record transaction, so an audit-store failure after a committed
-  mutation can leave an operation unaudited (the API surfaces an error; retries
-  are not idempotent). These are documented so
+  limiter remains bounded in-process per client address. Enterprise resource,
+  session and audit mutations are atomic as described above; request-scoped
+  actor authority remains at the request-start snapshot until the next
+  verification. These are documented so
   the implemented control plane is not mistaken for a complete IAM suite.
 
 ## 9. Verification

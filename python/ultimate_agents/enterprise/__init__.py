@@ -16,6 +16,7 @@ from .access import (
     AuditLog,
     Principal,
     parse_session_ttl,
+    parse_temporary_password_ttl,
 )
 from .base import (
     ConflictError,
@@ -74,4 +75,5 @@ __all__ = [
     "ValidationError",
     "curated_knowledge_context_items",
     "parse_session_ttl",
+    "parse_temporary_password_ttl",
 ]

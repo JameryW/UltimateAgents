@@ -996,6 +996,7 @@ class DashboardApp:
                         password,
                         user_agent=request.headers.get("user-agent", ""),
                         client_host=(request.client.host if request.client else ""),
+                        audit_login=True,
                     )
             except Exception:
                 logger.warning("Enterprise credential check unavailable", exc_info=True)
@@ -1015,15 +1016,10 @@ class DashboardApp:
                     "gateway_access_token": None,
                     "auth_mode": "rbac",
                     "must_change_password": bool(enterprise_session.get("must_change_password")),
+                    "temporary_password_expires_at": enterprise_session.get(
+                        "temporary_password_expires_at"
+                    ),
                 }
-                await asyncio.to_thread(
-                    enterprise.audit.append,
-                    actor=enterprise_session["principal"].id,
-                    action="auth.login",
-                    resource_type="session",
-                    resource_id=enterprise_session["username"],
-                    details={"method": "directory_password", "auth_mode": "rbac"},
-                )
             else:
                 session = login.login(username, password)
             if session is None:

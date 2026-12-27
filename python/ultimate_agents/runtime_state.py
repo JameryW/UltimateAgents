@@ -32,6 +32,139 @@ class RecordConflictError(RuntimeError):
     """A concurrent operator or executor changed the record."""
 
 
+class RuntimeTransaction:
+    """Operations sharing one already-open RuntimeState transaction.
+
+    Enterprise services use this to commit a resource mutation and its audit
+    record together: if any operation (including the audit append) raises, the
+    surrounding transaction rolls every write back.
+    """
+
+    def __init__(self, state: RuntimeState, conn: Any) -> None:
+        self.state = state
+        self.conn = conn
+        self.placeholder = "%s" if state.url else "?"
+
+    def get(self, namespace: str, key: str) -> dict | None:
+        row = self.conn.execute(
+            f"SELECT data FROM uc_runtime_records WHERE namespace={self.placeholder} "
+            f"AND record_key={self.placeholder}",
+            (namespace, key),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def query(
+        self,
+        namespace: str,
+        *,
+        after: str = "",
+        limit: int = 100,
+        prefix: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Bounded keyset read on the transaction's connection (sees own writes)."""
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            raise ValueError("Query limit must be between 1 and 1000")
+        p = self.placeholder
+        where = [f"namespace={p}", f"record_key>{p}"]
+        args: list[Any] = [namespace, after]
+        if prefix is not None:
+            where.append(f"record_key LIKE {p} ESCAPE '!'")
+            args.append(prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%")
+        rows = self.conn.execute(
+            "SELECT record_key, data FROM uc_runtime_records WHERE "
+            + " AND ".join(where)
+            + f" ORDER BY record_key LIMIT {p}",
+            (*args, limit),
+        ).fetchall()
+        return [{"key": key, **json.loads(raw)} for key, raw in rows]
+
+    def mutate(
+        self,
+        namespace: str,
+        key: str,
+        change: Callable[[dict], dict],
+        *,
+        expected_version: int | None = None,
+        audit: dict | None = None,
+    ) -> dict:
+        conn = self.conn
+        placeholder = self.placeholder
+        params = (namespace, key)
+        conn.execute(
+            f"INSERT INTO uc_runtime_records(namespace, record_key, data) "
+            f"VALUES ({placeholder}, {placeholder}, '{{}}') "
+            "ON CONFLICT(namespace, record_key) DO NOTHING",
+            params,
+        )
+        query = (
+            f"SELECT data, version FROM uc_runtime_records WHERE namespace={placeholder} "
+            f"AND record_key={placeholder}" + (" FOR UPDATE" if self.state.url else "")
+        )
+        raw, version = conn.execute(query, params).fetchone()
+        if expected_version is not None and version != expected_version:
+            raise RecordConflictError("Record version changed; reload before reconciliation")
+        current = json.loads(raw)
+        updated = change(current)
+        if not isinstance(updated, dict):
+            raise TypeError("Runtime records must be objects")
+        conn.execute(
+            f"UPDATE uc_runtime_records SET data={placeholder}, record_state={placeholder}, "
+            f"task_id={placeholder}, workspace={placeholder}, updated_at={placeholder}, "
+            f"next_retry_at={placeholder}, "
+            f"created_at=CASE WHEN created_at=0 THEN {placeholder} ELSE created_at END, "
+            f"delivered_at={placeholder}, "
+            f"version=version+1 WHERE namespace={placeholder} "
+            f"AND record_key={placeholder}",
+            (
+                json.dumps(updated),
+                *self.state._metadata(namespace, updated),
+                time.time(),
+                updated.get("next_retry_at", 0),
+                time.time(),
+                updated.get("delivered_at", 0),
+                *params,
+            ),
+        )
+        if audit is not None:
+            import uuid
+
+            conn.execute(
+                "INSERT INTO uc_runtime_audit VALUES (" + ",".join([placeholder] * 6) + ")",
+                (uuid.uuid4().hex, namespace, key, version + 1, time.time(), json.dumps(audit)),
+            )
+        return updated
+
+    def delete(
+        self,
+        namespace: str,
+        key: str,
+        *,
+        expected_version: int | None = None,
+        guard: Callable[[dict], None] | None = None,
+    ) -> bool:
+        conn = self.conn
+        placeholder = self.placeholder
+        params = (namespace, key)
+        if expected_version is not None or guard is not None:
+            row = conn.execute(
+                f"SELECT data, version FROM uc_runtime_records WHERE namespace={placeholder} "
+                f"AND record_key={placeholder}" + (" FOR UPDATE" if self.state.url else ""),
+                params,
+            ).fetchone()
+            if row is None:
+                return False
+            if expected_version is not None and int(row[1]) != expected_version:
+                raise RecordConflictError("Record version changed; reload before deletion")
+            if guard is not None:
+                guard(json.loads(row[0]))
+        cursor = conn.execute(
+            f"DELETE FROM uc_runtime_records WHERE namespace={placeholder} "
+            f"AND record_key={placeholder}",
+            params,
+        )
+        return cursor.rowcount > 0
+
+
 class RuntimeState:
     def __init__(self, path: str | Path | None = None, *, database_url: str | None = None):
         self.url = (
@@ -146,8 +279,28 @@ class RuntimeState:
         if getattr(self._sqlite, "pid", None) != os.getpid():
             self._sqlite.conn = sqlite3.connect(self.path, timeout=30)
             self._sqlite.pid = os.getpid()
-        with self._sqlite.conn as conn:
-            yield conn
+            self._sqlite.tx_depth = 0
+        # Inside an explicit transaction every helper on this thread must reuse
+        # the connection without entering `with conn` again: sqlite3 commits
+        # on each nested context exit, which would defeat rollback atomicity.
+        if getattr(self._sqlite, "tx_depth", 0) > 0:
+            yield self._sqlite.conn
+        else:
+            with self._sqlite.conn as conn:
+                yield conn
+
+    @contextmanager
+    def transaction(self) -> Any:
+        """Open one write transaction; commit on normal exit, rollback on error."""
+        with self._connect() as conn:
+            if not self.url:
+                conn.execute("BEGIN IMMEDIATE")
+                self._sqlite.tx_depth = getattr(self._sqlite, "tx_depth", 0) + 1
+            try:
+                yield RuntimeTransaction(self, conn)
+            finally:
+                if not self.url:
+                    self._sqlite.tx_depth = max(0, self._sqlite.tx_depth - 1)
 
     @staticmethod
     def _metadata(namespace: str, data: dict) -> tuple[str, str, str]:
@@ -186,54 +339,14 @@ class RuntimeState:
         expected_version: int | None = None,
         audit: dict | None = None,
     ) -> dict:
-        with self._connect() as conn:
-            placeholder = "%s" if self.url else "?"
-            params = (namespace, key)
-            if not self.url:
-                conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
-                f"INSERT INTO uc_runtime_records(namespace, record_key, data) "
-                f"VALUES ({placeholder}, {placeholder}, '{{}}') "
-                "ON CONFLICT(namespace, record_key) DO NOTHING",
-                params,
+        with self.transaction() as tx:
+            return tx.mutate(
+                namespace,
+                key,
+                change,
+                expected_version=expected_version,
+                audit=audit,
             )
-            query = (
-                f"SELECT data, version FROM uc_runtime_records WHERE namespace={placeholder} "
-                f"AND record_key={placeholder}" + (" FOR UPDATE" if self.url else "")
-            )
-            raw, version = conn.execute(query, params).fetchone()
-            if expected_version is not None and version != expected_version:
-                raise RecordConflictError("Record version changed; reload before reconciliation")
-            current = json.loads(raw)
-            updated = change(current)
-            if not isinstance(updated, dict):
-                raise TypeError("Runtime records must be objects")
-            conn.execute(
-                f"UPDATE uc_runtime_records SET data={placeholder}, record_state={placeholder}, "
-                f"task_id={placeholder}, workspace={placeholder}, updated_at={placeholder}, "
-                f"next_retry_at={placeholder}, "
-                f"created_at=CASE WHEN created_at=0 THEN {placeholder} ELSE created_at END, "
-                f"delivered_at={placeholder}, "
-                f"version=version+1 WHERE namespace={placeholder} "
-                f"AND record_key={placeholder}",
-                (
-                    json.dumps(updated),
-                    *self._metadata(namespace, updated),
-                    time.time(),
-                    updated.get("next_retry_at", 0),
-                    time.time(),
-                    updated.get("delivered_at", 0),
-                    *params,
-                ),
-            )
-            if audit is not None:
-                import uuid
-
-                conn.execute(
-                    "INSERT INTO uc_runtime_audit VALUES (" + ",".join([placeholder] * 6) + ")",
-                    (uuid.uuid4().hex, namespace, key, version + 1, time.time(), json.dumps(audit)),
-                )
-            return updated
 
     def versioned_get(self, namespace: str, key: str) -> VersionedRecord | None:
         with self._connect() as conn:
@@ -264,28 +377,13 @@ class RuntimeState:
         published). Deleting a missing key is a no-op and returns ``False``.
         """
 
-        with self._connect() as conn:
-            p = "%s" if self.url else "?"
-            if not self.url:
-                conn.execute("BEGIN IMMEDIATE")
-            params = (namespace, key)
-            if expected_version is not None or guard is not None:
-                row = conn.execute(
-                    f"SELECT data, version FROM uc_runtime_records WHERE namespace={p} "
-                    f"AND record_key={p}" + (" FOR UPDATE" if self.url else ""),
-                    params,
-                ).fetchone()
-                if row is None:
-                    return False
-                if expected_version is not None and int(row[1]) != expected_version:
-                    raise RecordConflictError("Record version changed; reload before deletion")
-                if guard is not None:
-                    guard(json.loads(row[0]))
-            cursor = conn.execute(
-                f"DELETE FROM uc_runtime_records WHERE namespace={p} AND record_key={p}",
-                params,
+        with self.transaction() as tx:
+            return tx.delete(
+                namespace,
+                key,
+                expected_version=expected_version,
+                guard=guard,
             )
-            return cursor.rowcount > 0
 
     def query(
         self,
