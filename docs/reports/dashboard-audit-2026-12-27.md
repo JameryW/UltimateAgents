@@ -2,7 +2,7 @@
 
 日期：2026-12-27  
 范围：`/` 产品入口、`#/dashboard` 运营管控台的 11 个活动视图，以及登录、主题、键盘/命令面板、移动端导航、任务详情与治理读面。  
-说明：本轮只修改并验证工作区，不创建 Git 提交；工作区原有的单主题开关、文档与截图改动全部保留。
+说明：本报告按多轮审查与发布持续追加；各轮提交、镜像与回滚记录见第 5、6 节，工作区原有的单主题开关、文档与截图改动全部保留。
 
 ## 1. 审查方法
 
@@ -157,4 +157,5 @@
 - **LOW 修复：临时密码轮换后的 React 认证计时器**：密码更新返回的新 `uce1.…` bearer 写入 localStorage 后发出同标签页 `uc-auth-session-updated` 事件；`useAuth` 更新 token/expiresAt/expiresIn/Gateway 到期状态，旧会话的定时器不再提前登出刚轮换的新会话。与并发加入的“临时密码首次登录强制改密门禁”UI/后端一起通过前端全量及企业 API 回归（临时密码未轮换前其它治理路由返回 403 `password_change_required`，改密后恢复）。
 - **LOW 修复：Unicode 数字版本路径**：`revisions/²`、阿拉伯-印度数字等 `.isdigit()` 为真但 `int()` 失败的路径现在按 ASCII 数字校验并返回 400 `invalid_version`，不再落入 500。
 - **基线守卫对账**：修正报告中的构建文件名误报；`test_check_line_endings` 基线更新为当前 **3249 tracked / 3173 text / 76 binary + 1 gitlink**；spec-ref census 更新为 **320 refs / 240 located / 217 OK / 23 STALE / 80 AMBIGUOUS / 121 unanchored / 181 line-unchecked / 1718→1729 mentions**，并将 `hook-guidelines.md:109` 的 `_save_checkpoint` 定义行 pin 到当前3061、path-word tripwire 191。守卫自身仍然通过，更新仅是记录新增企业治理文档/测试/图标后的真实语料。
-- **保留的已知边界（非阻断，已写入架构文档）**：访问层资源变更与其企业审计事件仍写入两个后续 RuntimeState 事务；若资源写入成功而审计存储随后失败，API 报错但资源变更已持久化，重试非幂等（当前审计接收端本地同库正常可用，未伪造原子多记录事务）。委派管理员在请求开始时的角色快照也在当次在途请求内有效，角色/会话撤销同样在下次请求验证时生效，这是既有的逐请求鉴权模型。生产运行态本轮修复将在提交并重建 API/UI 后再次滚动部署。
+- **保留的已知边界（非阻断，已写入架构文档）**：访问层资源变更与其企业审计事件仍写入两个后续 RuntimeState 事务；若资源写入成功而审计存储随后失败，API 报错但资源变更已持久化，重试非幂等（当前审计接收端本地同库正常可用，未伪造原子多记录事务）。委派管理员在请求开始时的角色快照也在当次在途请求内有效，角色/会话撤销同样在下次请求验证时生效，这是既有的逐请求鉴权模型。
+- **提交与生产部署**：审计修复与并发完成的首次登录强制改密门禁/文档/截图提交为 `d73e1546`（31 文件，+1007/-170），已推送 `origin/main`。生产 API/UI 由 `/home/ubuntu/uc-deploy-20261227c` 构建并滚动发布：当前 `uc-api = localhost/uc-api-agents:20261227c`（`67bd9a412369`，旧 `20261227b` 保留为 `pre-20261227c`），`uc-ui = localhost/uc-dashboard:agents-20261227c`（`2b11f3128cfe`，旧 `20261227b` 保留为 `pre-20261227c`）；Gateway 保持 `audit-20261227`（本轮未改 Rust/协议）。公开首页已切换新入口哈希 `BEMQfQIs`，`/dashboard/api/auth/status` 200，生产 API 日志无 Traceback/ERROR；公开 HTTPS E2E 再次确认登录返回 `ucs1`/`ugw1`（900s、无静态 secret）、capability/刷新调用成功、logout `revoked:2` 后会话未认证、刷新401、两个 capability 均 gRPC16，静态 bearer 与再次登录仍正常。测试结果：全量 Python 首轮 **5462 passed / 122 skipped / 11 failed**（全部为后述基线/误报，业务0失败）、相关宽回归 **243 passed / 4 skipped**、前端全量 **358 passed / 0 failed**、`npm run build`/`npm run lint`、Ruff、py39 与守卫均通过。
