@@ -38,6 +38,8 @@ Operations dashboard `#/dashboard`
 
 ![Theme-aware product gallery showing light-theme real interface captures inside the dark device frame](../docs/screenshots/product-overview-light-gallery.png)
 
+![Pointer-follow hero aurora and orbiting conic border on the runtime card](../docs/screenshots/product-overview-light-aurora.png)
+
 The `/` product page was refreshed with a tighter editorial rhythm and a
 real-screenshot tour directly below the hero and metrics:
 
@@ -131,6 +133,16 @@ real-screenshot tour directly below the hero and metrics:
   beside the existing cool section blobs, and the additional blob motion is
   disabled under reduced motion. Light text accents use darker contrast-safe
   scenario hues.
+- **Aurora light & interactive polish (`homeAurora.css`)**: the runtime card
+  and closing CTA now carry a 1px animated conic light ring that slowly orbits
+  through teal, cyan/blue, violet, amber and back, using a masked 360° ring
+  with `@property --home-border-angle` (static gradient fallback without
+  registration). Moving a fine pointer over the hero renders a throttled,
+  hero-relative teal/violet/apricot aurora spotlight that fades out on
+  pointer leave; touch input never activates it. The `UA` mark and the active
+  theme button gain slowly breathing colored halos. Under
+  `prefers-reduced-motion: reduce` every added animation stops and the
+  pointer glow is hidden.
 - **Theme-aware screenshot tour**: all five gallery entries now carry paired
   dark and light captures of the same live product surfaces, stored as
   optimized WebP files plus 560px rail thumbnails under `public/showcase/`.
@@ -144,7 +156,8 @@ real-screenshot tour directly below the hero and metrics:
 - Supporting CSS lives in `src/styles/productTour.css` and
   `src/styles/homeRedesign.css` (loaded with the product route), plus
   `homeTheme.css` (theme palettes), `homeEffects.css` (multi-hue motion) and
-  `homeColor.css` (color depth), keeping the shared operations-shell styles
+  `homeColor.css` (color depth) and `homeAurora.css` (animated light rings,
+  pointer aurora and halos), keeping the shared operations-shell styles
   isolated.
 
 ## Operations dashboard polish

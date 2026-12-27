@@ -9,7 +9,7 @@ test("product overview exposes a localized dark/light switch wired to the shared
   assert.match(home, /import \{ useTheme \} from "@\/hooks\/useTheme";/);
   assert.match(home, /import "\.\.\/styles\/homeTheme\.css";/);
   assert.match(home, /const \{ theme, setTheme \} = useTheme\(\);/);
-  assert.match(home, /<main className="home-page" data-language=\{language\} data-theme=\{theme\}>/);
+  assert.match(home, /<main ref=\{homeRef\} className="home-page" data-language=\{language\} data-theme=\{theme\}>/);
   assert.match(home, /zh: \{ group: "界面主题", darkTitle: "暗色主题", lightTitle: "亮色主题" \}/);
   assert.match(home, /en: \{ group: "Color theme", darkTitle: "Dark theme", lightTitle: "Light theme" \}/);
   assert.match(home, /<div className="home-theme-switch" role="group" aria-label=\{themeCopy\.group\}>/);

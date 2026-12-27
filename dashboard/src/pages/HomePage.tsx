@@ -17,6 +17,7 @@ import "../styles/homeRedesign.css";
 import "../styles/homeTheme.css";
 import "../styles/homeEffects.css";
 import "../styles/homeColor.css";
+import "../styles/homeAurora.css";
 import {
   cleanReplaySummary,
   fetchWorkflowReplays,
@@ -115,6 +116,7 @@ export default function HomePage() {
   }));
   const [probe, setProbe] = useState<ProbeState>("probing");
   const [probeNonce, setProbeNonce] = useState(0);
+  const homeRef = useRef<HTMLElement>(null);
   const probeAbortRef = useRef<AbortController | null>(null);
   // Only talk to the Gateway once a probe proved there is one behind this host:
   // the showcase is also published as a purely static page.
@@ -385,6 +387,62 @@ export default function HomePage() {
     return () => observer.disconnect();
   }, []);
 
+  // Pointer-reactive aurora spotlight for the hero. Coordinates are
+  // hero-relative and updated at most once per frame; fine pointers only.
+  // The CSS layer fades it on pointer leave and hides it under reduced motion.
+  useEffect(() => {
+    const root = homeRef.current;
+    if (!root) return;
+    const hero = root.querySelector<HTMLElement>(".home-hero");
+    if (!hero) return;
+    const reduceMotion = typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+    let frame = 0;
+    let inside = false;
+    let nextX = 0;
+    let nextY = 0;
+    const flush = () => {
+      frame = 0;
+      if (inside) {
+        root.style.setProperty("--home-pointer-x", `${nextX}px`);
+        root.style.setProperty("--home-pointer-y", `${nextY}px`);
+        root.classList.add("has-home-pointer");
+      } else {
+        root.classList.remove("has-home-pointer");
+      }
+    };
+    const schedule = () => {
+      if (!frame) frame = window.requestAnimationFrame(flush);
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      if (reduceMotion?.matches || event.pointerType === "touch") {
+        inside = false;
+        schedule();
+        return;
+      }
+      const rect = hero.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      inside = x >= 0 && y >= 0 && x <= rect.width && y <= rect.height;
+      nextX = x;
+      nextY = y;
+      schedule();
+    };
+    const onPointerLeave = () => {
+      inside = false;
+      schedule();
+    };
+    root.addEventListener("pointermove", onPointerMove, { passive: true });
+    root.addEventListener("pointerleave", onPointerLeave, { passive: true });
+    return () => {
+      root.removeEventListener("pointermove", onPointerMove);
+      root.removeEventListener("pointerleave", onPointerLeave);
+      if (frame) window.cancelAnimationFrame(frame);
+      root.classList.remove("has-home-pointer");
+    };
+  }, []);
+
   const handleRefresh = useCallback(() => {
     if (canRefresh) {
       void refreshRuntime();
@@ -401,7 +459,7 @@ export default function HomePage() {
   };
 
   return (
-    <main className="home-page" data-language={language} data-theme={theme}>
+    <main ref={homeRef} className="home-page" data-language={language} data-theme={theme}>
       <div className="home-grid-glow" aria-hidden="true" />
       <a className="home-skip-link" href="#home-content">
         {copy.skipLink}

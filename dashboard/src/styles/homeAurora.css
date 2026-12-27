@@ -1,0 +1,127 @@
+/* Product overview — aurora light & interactive polish ---------------------
+   Loaded last. Adds an animated conic light ring to the runtime card and
+   closing CTA, a pointer-reactive hero aurora written by HomePage's fine-
+   pointer effect, a breathing brand-mark halo and a subtle active theme halo.
+   Every added animation is disabled under prefers-reduced-motion, and the
+   pointer glow is hidden entirely in that mode. */
+
+@property --home-border-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.home-page[data-theme="light"] {
+  --home-border-ring-1: rgba(13, 138, 112, .62);
+  --home-border-ring-2: rgba(37, 99, 166, .55);
+  --home-border-ring-3: rgba(106, 70, 168, .55);
+  --home-border-ring-4: rgba(240, 158, 78, .66);
+  --home-mark-glow-a: rgba(20, 140, 130, .12);
+  --home-mark-glow-b: rgba(120, 112, 232, .22);
+  --home-mark-glow-ring: rgba(20, 140, 130, .06);
+  --home-pointer-glow-a: rgba(47, 200, 168, .24);
+  --home-pointer-glow-b: rgba(130, 118, 244, .20);
+  --home-pointer-glow-c: rgba(255, 178, 104, .14);
+  --home-choice-glow-a: rgba(13, 118, 96, .22);
+  --home-choice-glow-b: rgba(37, 99, 166, .34);
+}
+
+.home-page[data-theme="dark"] {
+  --home-border-ring-1: rgba(131, 233, 189, .66);
+  --home-border-ring-2: rgba(126, 231, 221, .62);
+  --home-border-ring-3: rgba(194, 168, 255, .62);
+  --home-border-ring-4: rgba(242, 196, 123, .66);
+  --home-mark-glow-a: rgba(88, 214, 196, .18);
+  --home-mark-glow-b: rgba(147, 121, 255, .26);
+  --home-mark-glow-ring: rgba(126, 231, 221, .07);
+  --home-pointer-glow-a: rgba(70, 225, 195, .20);
+  --home-pointer-glow-b: rgba(150, 125, 255, .18);
+  --home-pointer-glow-c: rgba(255, 172, 98, .10);
+  --home-choice-glow-a: rgba(126, 231, 221, .28);
+  --home-choice-glow-b: rgba(164, 249, 219, .42);
+}
+
+/* Animated conic light ring: runtime card + closing invitation ------------ */
+.home-page[data-theme] .home-runtime-card::after,
+.home-page[data-theme] .home-final-cta::after {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  padding: 1px;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--home-border-angle, 0deg),
+    var(--home-border-ring-1),
+    var(--home-border-ring-2),
+    var(--home-border-ring-3),
+    var(--home-border-ring-4),
+    var(--home-border-ring-1)
+  );
+  pointer-events: none;
+  content: "";
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: home-border-orbit 10s linear infinite;
+}
+
+/* Hero pointer aurora ------------------------------------------------------ */
+.home-page .home-hero {
+  position: relative;
+  isolation: isolate;
+}
+
+.home-page .home-hero > * {
+  position: relative;
+  z-index: 1;
+}
+
+.home-page .home-hero::before {
+  position: absolute;
+  inset: -4px;
+  z-index: 0;
+  border-radius: 28px;
+  background:
+    radial-gradient(360px circle at var(--home-pointer-x, 72%) var(--home-pointer-y, 30%), var(--home-pointer-glow-a), transparent 64%),
+    radial-gradient(260px circle at var(--home-pointer-x, 72%) var(--home-pointer-y, 30%), var(--home-pointer-glow-b), transparent 64%),
+    radial-gradient(220px circle at calc(var(--home-pointer-x, 72%) + 120px) calc(var(--home-pointer-y, 30%) + 70px), var(--home-pointer-glow-c), transparent 68%);
+  opacity: 0;
+  pointer-events: none;
+  content: "";
+  transition: opacity .4s ease;
+}
+
+.home-page.has-home-pointer .home-hero::before { opacity: 1; }
+
+/* Breathing halos on the brand mark and active theme choice ---------------- */
+.home-page[data-theme] .home-brand-mark { animation: home-mark-halo 6s ease-in-out infinite alternate; }
+
+.home-page[data-theme] .home-theme-option.is-active {
+  animation: home-choice-halo 4.8s ease-in-out infinite alternate;
+}
+
+@keyframes home-border-orbit {
+  to { --home-border-angle: 360deg; }
+}
+
+@keyframes home-mark-halo {
+  from { box-shadow: 0 0 14px var(--home-mark-glow-a); }
+  to { box-shadow: 0 0 26px var(--home-mark-glow-b), 0 0 0 3px var(--home-mark-glow-ring); }
+}
+
+@keyframes home-choice-halo {
+  from { box-shadow: 0 4px 14px var(--home-choice-glow-a); }
+  to { box-shadow: 0 4px 22px var(--home-choice-glow-b); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-page[data-theme] .home-runtime-card::after,
+  .home-page[data-theme] .home-final-cta::after,
+  .home-page[data-theme] .home-brand-mark,
+  .home-page[data-theme] .home-theme-option.is-active {
+    animation: none !important;
+  }
+  .home-page .home-hero::before { display: none; }
+  .home-page .home-hero::before { transition: none; }
+}
