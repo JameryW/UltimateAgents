@@ -1631,9 +1631,7 @@ class AccessControlService:
         if cursor_value is not None:
             cursor_key = (-cursor_value[0], cursor_value[1])
             items = [
-                item
-                for item in items
-                if (-int(item["expires_at"]), str(item["id"])) > cursor_key
+                item for item in items if (-int(item["expires_at"]), str(item["id"])) > cursor_key
             ]
         page = items[:limit]
         next_cursor = (

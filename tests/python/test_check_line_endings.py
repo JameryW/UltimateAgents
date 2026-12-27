@@ -188,7 +188,7 @@ def test_real_repo_is_reconciled() -> None:
     r = subprocess.run([PY, str(GUARD)], capture_output=True, cwd=str(REPO))
     out = r.stdout.decode("utf-8", "replace")
     assert r.returncode == 0, f"guard failed on the real repo:\n{out}"
-    assert "binary skipped: 78, gitlink(s) skipped: 1" in out, (
+    assert "binary skipped: 79, gitlink(s) skipped: 1" in out, (
         f"the binary/gitlink classification has moved; got:\n{out}"
     )
     m = re.search(r"tracked file\(s\): (\d+), text scanned: (\d+)", out)
@@ -418,7 +418,7 @@ def test_real_repo_is_reconciled() -> None:
     (3086, 3077),  # Agent modes: profile module, docs, dashboard catalogue and tests.
         (3087, 3078),  # Agent modes: dashboard REST/selector interaction test.
         (2975, 2966),  # Merge of origin/main hardening (2 upstream text files).
-        (3251, 3173),  # Enterprise governance, dashboard icons/screenshots and regression suite.
+        (3252, 3173),  # Enterprise governance, dashboard icons/screenshots and regression suite.
     }, f"the scan size has moved: {(m.group(1), m.group(2))}; update the pair"
     assert "line endings check passed." in out, out
 

@@ -261,6 +261,8 @@ changes against `/dashboard/api/enterprise/*`.
 
 ![Version history with bounded line-level revision diff between published v2 and superseded v1](../docs/screenshots/enterprise-console-revision-diff.png)
 
+![Forced onboarding after a generated temporary password: no tabs, focused password form and explicit server-side API gate](../docs/screenshots/enterprise-console-forced-password.png)
+
 - **Access control** (`EnterpriseAccessPanel.tsx`): active/disabled user stats,
   search/status filters, create/edit directory users with per-role project
   scopes, one-time temporary password panel, reset password, revoke sessions,
@@ -275,6 +277,17 @@ changes against `/dashboard/api/enterprise/*`.
   view and focuses the first enabled input; Escape closes; reset/created
   one-time-password notices are focused and scrolled into view. The server
   enforces anti-escalation and self-lockout rules; the UI mirrors them.
+- **Generated temporary-password onboarding**: creating a user without a
+  password or resetting one with a generated value marks
+  `must_change_password` on the account. The login response includes it, and
+  the next Dashboard visit renders a single forced `PASSWORD CHANGE REQUIRED`
+  form (auto-focused temporary-password field, no cancel/close, no tabs or data
+  requests) with an explicit explanation that all other governance/task APIs
+  return `403 password_change_required`. Successful rotation stores the new
+  bearer, calls `notifyAuthSessionUpdated`, clears the flag in state and reveals
+  the user's authorized tabs. `App` includes `sessionKey` in its dashboard
+  readiness dependencies so this same-session bearer replacement reruns
+  `fetchInitial` after the auth reset effect instead of sticking on the loader.
 - **Knowledge management** (`EnterpriseKnowledgePanel.tsx`): status counters,
   a published-only retrieval lab, project/status/text filters, entry list,
   Markdown/plain-text editor, submit/approve/reject/withdraw/publish actions,

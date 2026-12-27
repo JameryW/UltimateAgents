@@ -78,7 +78,7 @@ STREAM_TICKET_TTL_SECONDS = 30.0
 STREAM_TICKET_MAX_ENTRIES = 256
 
 
-class _RequestBodyTooLarge(Exception):
+class _RequestBodyTooLargeError(Exception):
     """The request body exceeded the endpoint's bounded read limit."""
 
 
@@ -202,7 +202,7 @@ async def _read_bounded_body(request: Request, max_bytes: int) -> bytes:
         except ValueError:
             declared = None
         if declared is not None and declared > max_bytes:
-            raise _RequestBodyTooLarge
+            raise _RequestBodyTooLargeError
     chunks: list[bytes] = []
     total = 0
     async for chunk in request.stream():
@@ -210,7 +210,7 @@ async def _read_bounded_body(request: Request, max_bytes: int) -> bytes:
             continue
         total += len(chunk)
         if total > max_bytes:
-            raise _RequestBodyTooLarge
+            raise _RequestBodyTooLargeError
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -767,9 +767,9 @@ class DashboardApp:
                     )
                 if principal is not None:
                     request.state.enterprise_principal = principal
-                    if principal.must_change_password and not (
+                    if principal.must_change_password and (
                         (request.method, request.url.path)
-                        in {
+                        not in {
                             ("GET", "/dashboard/api/enterprise/me"),
                             (
                                 "POST",
@@ -851,7 +851,9 @@ class DashboardApp:
                                 {
                                     "error": {
                                         "code": "forbidden",
-                                        "message": "You do not have permission to perform this action",
+                                        "message": (
+                                            "You do not have permission to perform this action"
+                                        ),
                                         "required_permission": missing,
                                     }
                                 },
@@ -900,7 +902,7 @@ class DashboardApp:
                 )
             try:
                 raw_body = await _read_bounded_body(request, LOGIN_MAX_BODY_BYTES)
-            except _RequestBodyTooLarge:
+            except _RequestBodyTooLargeError:
                 return JSONResponse(
                     {
                         "error": {

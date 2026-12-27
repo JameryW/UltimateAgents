@@ -782,8 +782,7 @@ def test_session_listing_paginates_without_losing_or_repeating_devices(services)
     base = float(int(time.time()))
     for index in range(3):
         assert (
-            services.access.authenticate("rita", "Rev1ew-Strong!Pass", now=base + index)
-            is not None
+            services.access.authenticate("rita", "Rev1ew-Strong!Pass", now=base + index) is not None
         )
     assert services.access.authenticate("other", "Guest-Viewer!Pass99", now=base + 10) is not None
     first = services.access.list_sessions(owner, limit=2, now=base + 20)
