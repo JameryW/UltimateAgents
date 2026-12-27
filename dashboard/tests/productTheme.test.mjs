@@ -10,17 +10,17 @@ test("product overview exposes a localized dark/light switch wired to the shared
   assert.match(home, /import "\.\.\/styles\/homeTheme\.css";/);
   assert.match(home, /const \{ theme, setTheme \} = useTheme\(\);/);
   assert.match(home, /<main ref=\{homeRef\} className="home-page" data-language=\{language\} data-theme=\{theme\}>/);
-  assert.match(home, /zh: \{ group: "界面主题", darkTitle: "暗色主题", lightTitle: "亮色主题" \}/);
-  assert.match(home, /en: \{ group: "Color theme", darkTitle: "Dark theme", lightTitle: "Light theme" \}/);
-  assert.match(home, /<div className="home-theme-switch" role="group" aria-label=\{themeCopy\.group\}>/);
-  assert.match(home, /className=\{`home-theme-option \$\{theme === "dark" \? "is-active" : ""\}`\}[\s\S]*?aria-pressed=\{theme === "dark"\}[\s\S]*?aria-label=\{themeCopy\.darkTitle\}[\s\S]*?title=\{themeCopy\.darkTitle\}[\s\S]*?onClick=\{\(\) => setTheme\("dark"\)\}[\s\S]*?<span aria-hidden="true">☾<\/span>\s*<\/button>/);
-  assert.match(home, /className=\{`home-theme-option \$\{theme === "light" \? "is-active" : ""\}`\}[\s\S]*?aria-pressed=\{theme === "light"\}[\s\S]*?aria-label=\{themeCopy\.lightTitle\}[\s\S]*?title=\{themeCopy\.lightTitle\}[\s\S]*?onClick=\{\(\) => setTheme\("light"\)\}[\s\S]*?<span aria-hidden="true">☀<\/span>\s*<\/button>/);
-  // Icon-only buttons: no visible 暗色/亮色 text nodes, labels stay accessible.
+  assert.match(home, /zh: \{ toDark: "切换到暗色主题", toLight: "切换到亮色主题" \}/);
+  assert.match(home, /en: \{ toDark: "Switch to dark theme", toLight: "Switch to light theme" \}/);
+  assert.doesNotMatch(home, /home-theme-switch|home-theme-option/);
+  assert.equal((home.match(/className="home-theme-toggle"/g) ?? []).length, 1);
+  assert.match(home, /<button\s+type="button"\s+className="home-theme-toggle"\s+aria-label=\{theme === "dark" \? themeCopy\.toLight : themeCopy\.toDark\}\s+title=\{theme === "dark" \? themeCopy\.toLight : themeCopy\.toDark\}\s+onClick=\{\(\) => setTheme\(theme === "dark" \? "light" : "dark"\)\}\s*>\s*<span key=\{theme\} aria-hidden="true">\{theme === "dark" \? "☾" : "☀"\}<\/span>\s*<\/button>/);
+  // Single icon-only merged toggle: no visible text, action label stays accessible.
   assert.doesNotMatch(home, /\{themeCopy\.dark\}|\{themeCopy\.light\}|<\/span>\s*暗色\s*<\/button>|<\/span>\s*亮色\s*<\/button>|<\/span>\{themeCopy\./);
   // Original dark theme remains the first/default state; useTheme defaults to dark.
-  assert.match(css, /\.home-page \.home-theme-switch \{/);
-  assert.match(css, /\.home-page \.home-theme-option \{[\s\S]*?width: 30px;[\s\S]*?height: 30px;[\s\S]*?border-radius: 999px;/);
-  assert.match(css, /\.home-page \.home-theme-option\.is-active \{ border-color: transparent; color: #07120f; background: var\(--home-mint\); \}/);
+  assert.match(css, /\.home-page \.home-theme-toggle \{[\s\S]*?width: 32px;[\s\S]*?height: 32px;[\s\S]*?border-radius: 999px;[\s\S]*?background: linear-gradient\(135deg, #a4f9db, #7ee7dd\);[\s\S]*?color: #07120f;/);
+  assert.match(css, /\.home-page \.home-theme-toggle:hover \{[\s\S]*?transform: translateY\(-1px\) rotate\(-6deg\);/);
+  assert.match(css, /@keyframes home-theme-icon-in/);
   assert.match(css, /\.home-page \.home-language-option \{ white-space: nowrap; \}/);
   assert.match(css, /\.home-page \.home-brand \{ flex: none; \}/);
   assert.match(css, /\.home-page \.home-brand small \{ white-space: nowrap; \}/);
@@ -57,7 +57,7 @@ test("compact product header uses brand+switches row and scrollable links row wi
   assert.match(css, /@media \(max-width: 700px\) \{[\s\S]*?\.home-page \.home-topbar \.home-nav \{[\s\S]*?display: grid;[\s\S]*?"brand \. lang theme"[\s\S]*?"links links links links";/);
   assert.match(css, /\.home-page \.home-nav-right \{ display: contents; \}/);
   assert.match(css, /\.home-page \.home-language-switch \{ grid-area: lang; justify-self: end; \}/);
-  assert.match(css, /\.home-page \.home-theme-switch \{ grid-area: theme; justify-self: end; \}/);
+  assert.match(css, /\.home-page \.home-theme-toggle \{ grid-area: theme; justify-self: end; \}/);
   assert.match(css, /@media \(max-width: 370px\) \{/);
   assert.match(css, /@media \(max-width: 340px\) \{[\s\S]*?\.home-page \.home-brand > span:last-child \{ display: none; \}/);
 });

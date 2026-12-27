@@ -6,7 +6,7 @@ const home = readFileSync(new URL("../src/pages/HomePage.tsx", import.meta.url),
 const css = readFileSync(new URL("../src/styles/homeEffects.css", import.meta.url), "utf8");
 
 test("product effects layer loads after the theme layer and defines a multi-hue palette", () => {
-  assert.match(home, /import "\.\.\/styles\/homeTheme\.css";\nimport "\.\.\/styles\/homeEffects\.css";/);
+  assert.match(home, /import "\.\.\/styles\/homeTheme\.css";\r?\nimport "\.\.\/styles\/homeEffects\.css";/);
   for (const token of [
     "--home-accent-teal: #83e9bd;",
     "--home-accent-blue: #8fbcf4;",

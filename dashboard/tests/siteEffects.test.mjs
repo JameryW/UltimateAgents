@@ -14,7 +14,7 @@ test("operations shell gains multi-hue accents and ambient motion", () => {
     /\.terminal-app\[data-theme\] \.terminal-main-panel::before \{[\s\S]*?radial-gradient\(ellipse at 94% 2%, var\(--dash-ambient-blue\)[\s\S]*?animation: dash-ambient-breathe 14s ease-in-out infinite alternate;/,
     /\.terminal-app\[data-theme\] \.terminal-brand:not\(\.offline\) strong \{[\s\S]*?background: linear-gradient\(100deg, var\(--dash-teal\) 0%, var\(--dash-cyan\) 24%, #eafff1 42%, var\(--dash-blue\) 65%, var\(--dash-teal\) 100%\);/,
     /\.terminal-app\[data-theme\] \.terminal-tabs button\.active::after \{[\s\S]*?linear-gradient\(90deg, transparent, var\(--dash-teal\), var\(--dash-cyan\), var\(--dash-blue\), transparent\)/,
-    /\.terminal-app\[data-theme\] \.terminal-theme-option\.is-active \{[\s\S]*?background: linear-gradient\(135deg, color-mix\(in srgb, var\(--dash-teal\) 24%, transparent\), color-mix\(in srgb, var\(--dash-blue\) 14%, transparent\)\);/,
+    /\.terminal-app\[data-theme\] \.terminal-theme-button \{[\s\S]*?background: linear-gradient\(135deg, color-mix\(in srgb, var\(--dash-teal\) 24%, transparent\), color-mix\(in srgb, var\(--dash-blue\) 14%, transparent\)\);/, 
     /\.terminal-app\[data-theme\] \.cc-card \{ --dash-card-accent: var\(--cc-swarm\); \}/,
     /\.terminal-app\[data-theme\] \.cc-card\.lead,[\s\S]*?\.cc-card\.dispatch \{ --dash-card-accent: var\(--cc-dispatch\); \}/,
     /\.terminal-app\[data-theme\] \.cc-card:hover \{[\s\S]*?box-shadow: 0 14px 30px color-mix\(in srgb, var\(--dash-card-accent\) 17%, transparent\);[\s\S]*?transform: translateY\(-3px\);/,

@@ -62,17 +62,17 @@ test("bootstrap and dashboard expose an explicit dark/light switch, not OS-drive
   assert.match(main, /applyDocumentTheme\(loadThemePreference\(\)\)/);
   assert.doesNotMatch(main, /prefers-color-scheme/);
   assert.doesNotMatch(hook, /prefers-color-scheme/);
-  assert.match(view, /className="terminal-theme-switch" role="group" aria-label="界面主题"/);
-  assert.match(view, /aria-pressed=\{theme === "dark"\}/);
-  assert.match(view, /aria-pressed=\{theme === "light"\}/);
-  assert.match(view, /onClick=\{\(\) => chooseTheme\("dark"\)\}[^>]*title="暗色主题"/);
-  assert.match(view, /onClick=\{\(\) => chooseTheme\("light"\)\}[^>]*title="亮色主题"/);
-  assert.doesNotMatch(view, /<\/span>(?:暗色|亮色)<\/button>/, "dashboard theme buttons should be icon-only");
-  assert.match(view, /aria-label="暗色主题"[^\n]*title="暗色主题"><span aria-hidden="true">☾<\/span><\/button>/);
+  assert.doesNotMatch(view, /terminal-theme-switch|terminal-theme-option|aria-pressed=\{theme ===/);
+  assert.equal((view.match(/className="terminal-theme-button"/g) ?? []).length, 1, "dashboard should expose one merged theme toggle");
+  assert.match(view, /aria-label=\{theme === "dark" \? "切换到亮色主题" : "切换到暗色主题"\}/);
+  assert.match(view, /onClick=\{\(\) => chooseTheme\(theme === "dark" \? "light" : "dark"\)\}/);
+  assert.match(view, /<span key=\{theme\} aria-hidden="true">\{theme === "dark" \? "☾" : "☀"\}<\/span>/);
   assert.doesNotMatch(view, /className="terminal-theme-toggle"/);
-  assert.match(css, /\.terminal-app \.terminal-theme-switch\s*\{/);
-  assert.match(css, /\.terminal-app \.terminal-theme-option\.is-active\s*\{/);
-  assert.match(css, /@media \(max-width: 620px\)[\s\S]*?\.terminal-app \.terminal-theme-switch\s*\{/);
+  assert.doesNotMatch(view, /<\/span>(?:暗色|亮色)<\/button>/, "dashboard theme toggle should be icon-only");
+  assert.match(css, /\.terminal-app \.terminal-theme-button\s*\{/);
+  assert.match(css, /@keyframes terminal-theme-icon-in/);
+  assert.match(css, /\.terminal-app\[data-theme\] \.terminal-theme-button\s*\{/);
+  assert.match(css, /@media \(max-width: 620px\)[\s\S]*?\.terminal-app \.terminal-theme-button\s*\{/);
   // Offline brand text stays amber in light mode instead of painting the
   // online gradient behind non-transparent text.
   assert.match(baseCss, /\.terminal-app\[data-theme="light"\] \.terminal-brand:not\(\.offline\) strong/);

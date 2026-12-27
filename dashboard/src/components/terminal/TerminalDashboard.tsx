@@ -1547,10 +1547,15 @@ export function TerminalDashboard({
         </nav>
         <div className="terminal-topbar-status"><i className={connected ? "online" : ""} />{connected ? "NATS" : "OFFLINE"}<small>{workers.total} workers</small><time>{formatClock(clock)}</time></div>
         <div className="terminal-topbar-connections"><ConnectionPill label="gRPC" state={grpcState} /><ConnectionPill label="Dash" state={dashGrpcState} /></div>
-        <div className="terminal-theme-switch" role="group" aria-label="界面主题">
-          <button type="button" className={`terminal-theme-option${theme === "dark" ? " is-active" : ""}`} aria-pressed={theme === "dark"} aria-label="暗色主题" onClick={() => chooseTheme("dark")} title="暗色主题"><span aria-hidden="true">☾</span></button>
-          <button type="button" className={`terminal-theme-option${theme === "light" ? " is-active" : ""}`} aria-pressed={theme === "light"} aria-label="亮色主题" onClick={() => chooseTheme("light")} title="亮色主题"><span aria-hidden="true">☀</span></button>
-        </div>
+        <button
+          type="button"
+          className="terminal-theme-button"
+          aria-label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+          title={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+          onClick={() => chooseTheme(theme === "dark" ? "light" : "dark")}
+        >
+          <span key={theme} aria-hidden="true">{theme === "dark" ? "☾" : "☀"}</span>
+        </button>
         <button className="terminal-logout" onClick={onLogout} title="Logout">↪</button>
       </header>
 

@@ -896,57 +896,49 @@
   .uc-login-reveal { transition: none; }
 }
 
-/* ══ Shared dark / light theme switch + light sign-in palette ═════════════ */
-.uc-login-theme-switch {
+/* ══ Shared dark / light theme toggle + light sign-in palette ═════════════ */
+/* One merged circular toggle showing the current theme icon; clicking swaps. */
+.uc-login-theme-toggle {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  width: 32px;
   height: 32px;
   margin-left: auto;
   padding: 0;
-}
-
-/* The brandline names/logo grid rule also targets every direct child <div>;
-   keep the icon buttons as a horizontal inline-flex row. */
-.uc-login .uc-login-brandline > .uc-login-theme-switch {
-  display: inline-flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 5px;
-}
-
-.uc-login-theme-switch button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--uc-login-line);
+  border: 1px solid rgba(131, 233, 141, .4);
   border-radius: 999px;
-  background: rgba(4, 12, 17, .35);
-  color: var(--uc-login-muted);
+  background: linear-gradient(135deg, rgba(131, 233, 141, .3), rgba(121, 215, 242, .18));
+  color: #e9f4f2;
   cursor: pointer;
   font: inherit;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1;
-  transition: color .16s ease, background .16s ease, border-color .16s ease, box-shadow .16s ease;
+  box-shadow: 0 0 16px rgba(131, 233, 141, .12), inset 0 1px 0 rgba(255, 255, 255, .08);
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease, filter .16s ease, transform .16s ease;
 }
 
-.uc-login-theme-switch button > span { font-size: 14px; line-height: 1; }
-.uc-login-theme-switch button:hover {
-  border-color: rgba(131, 233, 141, .34);
-  background: rgba(131, 233, 141, .1);
-  color: var(--uc-login-text);
+.uc-login-theme-toggle > span {
+  display: inline-flex;
+  font-size: 15px;
+  line-height: 1;
+  animation: uc-login-theme-icon-in .34s cubic-bezier(.2, .75, .3, 1) both;
 }
-.uc-login-theme-switch button.is-active {
-  border-color: transparent;
-  background: linear-gradient(135deg, rgba(131, 233, 141, .24), rgba(121, 215, 242, .16));
-  color: #e9f4f2;
-  box-shadow: 0 0 14px rgba(131, 233, 141, .12);
+.uc-login-theme-toggle:hover {
+  border-color: rgba(131, 233, 141, .72);
+  background: linear-gradient(135deg, rgba(131, 233, 141, .38), rgba(121, 215, 242, .24));
+  color: #effff9;
+  box-shadow: 0 0 22px rgba(131, 233, 141, .22);
+  transform: translateY(-1px) rotate(-6deg);
 }
-.uc-login-theme-switch button.is-active > span { color: var(--uc-login-mint); }
+.uc-login-theme-toggle:active { transform: translateY(0) scale(.96); }
+.uc-login-theme-toggle:focus-visible { outline-color: var(--uc-login-blue); }
+
+@keyframes uc-login-theme-icon-in {
+  from { opacity: 0; transform: rotate(-70deg) scale(.55); }
+  to { opacity: 1; transform: rotate(0) scale(1); }
+}
 
 .uc-login[data-theme="light"] {
   --uc-login-bg: #eef3f3;
@@ -1101,33 +1093,24 @@
 .uc-login[data-theme="light"] .uc-login-caption i { color: #839da4; }
 .uc-login[data-theme="light"] button:focus-visible { outline-color: var(--uc-login-blue); }
 
-.uc-login[data-theme="light"] .uc-login-theme-switch button {
-  border-color: var(--uc-login-line);
-  background: rgba(255, 255, 255, .66);
-  color: #4d6b71;
-}
-.uc-login[data-theme="light"] .uc-login-theme-switch button:hover {
-  border-color: rgba(20, 120, 75, .32);
-  background: #fff;
-  color: var(--uc-login-text);
-}
-.uc-login[data-theme="light"] .uc-login-theme-switch button.is-active {
+.uc-login[data-theme="light"] .uc-login-theme-toggle {
   border-color: transparent;
   background: linear-gradient(135deg, #0e8068, #176b9a);
   color: #f5fffb;
-  box-shadow: 0 4px 12px rgba(13, 118, 96, .22);
+  box-shadow: 0 4px 14px rgba(13, 118, 96, .24), inset 0 1px 0 rgba(255, 255, 255, .22);
 }
-.uc-login[data-theme="light"] .uc-login-theme-switch button.is-active > span { color: #f5fffb; }
+.uc-login[data-theme="light"] .uc-login-theme-toggle:hover { filter: brightness(1.06) saturate(1.08); }
 
 @media (max-width: 480px) {
-  .uc-login-theme-switch { height: 30px; padding: 0; gap: 4px; }
-  .uc-login .uc-login-brandline > .uc-login-theme-switch { gap: 4px; }
-  .uc-login-theme-switch button { width: 26px; height: 26px; padding: 0; border-radius: 999px; font-size: 12px; }
-  .uc-login-theme-switch button > span { font-size: 13px; }
+  .uc-login-theme-toggle { width: 28px; height: 28px; padding: 0; font-size: 13px; }
+  .uc-login-theme-toggle > span { font-size: 13px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .uc-login-theme-switch button { transition: none; }
+  .uc-login-theme-toggle { transition: none; }
+  .uc-login-theme-toggle:hover,
+  .uc-login-theme-toggle:active { transform: none; }
+  .uc-login-theme-toggle > span { animation: none; }
 }
 
 /* ══ Color & motion layer: drifting aurora glows, gradient headline, button sheen ══ */

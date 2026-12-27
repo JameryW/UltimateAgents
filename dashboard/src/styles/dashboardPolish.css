@@ -22,55 +22,48 @@
   line-height: 1;
 }
 
-/* Explicit two-option theme switch (always visible, including on phones). */
-.terminal-app .terminal-theme-switch {
+/* Single merged theme toggle (always visible, including on phones). */
+.terminal-app .terminal-theme-button {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 5px;
-  height: 36px;
-  padding: 0;
-}
-
-.terminal-app .terminal-theme-option {
-  display: inline-flex;
-  align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   padding: 0;
-  border: 1px solid var(--terminal-border);
+  border: 1px solid color-mix(in srgb, var(--terminal-green) 44%, transparent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--terminal-surface) 62%, transparent);
-  color: var(--terminal-muted);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--terminal-green) 26%, transparent), color-mix(in srgb, var(--terminal-blue) 15%, transparent));
+  color: var(--terminal-text);
   font: inherit;
-  font-size: 14px;
-  font-weight: 500;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
-  transition: color .18s ease, background .18s ease, border-color .18s ease, box-shadow .18s ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 0 16px color-mix(in srgb, var(--terminal-green) 12%, transparent);
+  transition: color .18s ease, background .18s ease, border-color .18s ease, box-shadow .18s ease, transform .18s ease, filter .18s ease;
 }
 
-.terminal-app .terminal-theme-option > span {
-  color: var(--terminal-muted);
-  font-size: 14px;
+.terminal-app .terminal-theme-button > span {
+  display: inline-flex;
+  color: var(--terminal-green);
+  font-size: 15px;
   line-height: 1;
+  animation: terminal-theme-icon-in .34s cubic-bezier(.2, .75, .3, 1) both;
 }
 
-.terminal-app .terminal-theme-option:hover {
-  border-color: color-mix(in srgb, var(--terminal-green) 34%, transparent);
-  background: color-mix(in srgb, var(--terminal-green) 7%, transparent);
-  color: var(--terminal-text);
+.terminal-app .terminal-theme-button:hover {
+  border-color: color-mix(in srgb, var(--terminal-green) 74%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--terminal-green) 36%, transparent), color-mix(in srgb, var(--terminal-blue) 22%, transparent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 0 22px color-mix(in srgb, var(--terminal-green) 22%, transparent);
+  transform: translateY(-1px) rotate(-6deg);
 }
+.terminal-app .terminal-theme-button:active { transform: translateY(0) scale(.96); }
+.terminal-app .terminal-theme-button:focus-visible { outline: 1px solid var(--terminal-blue); outline-offset: 2px; }
 
-.terminal-app .terminal-theme-option.is-active {
-  border-color: color-mix(in srgb, var(--terminal-green) 42%, transparent);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--terminal-green) 14%, transparent), color-mix(in srgb, var(--terminal-green) 7%, transparent));
-  color: var(--terminal-text);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05);
+@keyframes terminal-theme-icon-in {
+  from { opacity: 0; transform: rotate(-70deg) scale(.55); }
+  to { opacity: 1; transform: rotate(0) scale(1); }
 }
-
-.terminal-app .terminal-theme-option.is-active > span { color: var(--terminal-green); }
 
 @media (min-width: 1101px) {
   /* Shell rhythm: a slightly taller header and footer, same terminal grid. */
@@ -433,33 +426,20 @@
     font-size: 10px;
   }
 
-  .terminal-app .terminal-theme-switch {
-    gap: 4px;
+  .terminal-app .terminal-theme-button {
+    width: 30px;
     height: 30px;
     margin-left: 2px;
     padding: 0;
+    font-size: 14px;
   }
 
-  .terminal-app .terminal-theme-option {
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border-radius: 999px;
-    font-size: 12px;
-  }
-
-  .terminal-app .terminal-theme-option > span { font-size: 13px; }
+  .terminal-app .terminal-theme-button > span { font-size: 14px; }
 }
 
 @media (max-width: 360px) {
-  .terminal-app .terminal-theme-option {
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    font-size: 11px;
-  }
-
-  .terminal-app .terminal-theme-option > span { font-size: 12px; }
+  .terminal-app .terminal-theme-button { width: 28px; height: 28px; padding: 0; font-size: 13px; }
+  .terminal-app .terminal-theme-button > span { font-size: 13px; }
 }
 
 /* ── Tasks & Workers panels: match the polished shell ───────────────────── */
@@ -1757,14 +1737,21 @@
   background: color-mix(in srgb, var(--dash-cyan) 7%, transparent);
 }
 
-.terminal-app[data-theme] .terminal-theme-option.is-active {
+.terminal-app[data-theme] .terminal-theme-button {
   border-color: color-mix(in srgb, var(--dash-cyan) 40%, transparent);
   background: linear-gradient(135deg, color-mix(in srgb, var(--dash-teal) 24%, transparent), color-mix(in srgb, var(--dash-blue) 14%, transparent));
   color: var(--terminal-text);
   box-shadow: 0 0 14px color-mix(in srgb, var(--dash-cyan) 12%, transparent);
 }
 
-.terminal-app[data-theme] .terminal-theme-option.is-active > span { color: var(--dash-teal); }
+.terminal-app[data-theme] .terminal-theme-button > span { color: var(--dash-teal); }
+
+.terminal-app[data-theme] .terminal-theme-button:hover {
+  border-color: color-mix(in srgb, var(--dash-cyan) 68%, transparent);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--dash-teal) 34%, transparent), color-mix(in srgb, var(--dash-blue) 22%, transparent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 0 24px color-mix(in srgb, var(--dash-cyan) 26%, transparent);
+  filter: brightness(1.04);
+}
 
 /* Command-center cards: per-role color wash + colored hover elevation. */
 .terminal-app[data-theme] .cc-card { --dash-card-accent: var(--cc-swarm); }
@@ -1842,4 +1829,8 @@
 @media (prefers-reduced-motion: reduce) {
   .terminal-app[data-theme] .terminal-main-panel::before { animation: none; }
   .terminal-app[data-theme] .cc-card:hover { transform: none; }
+  .terminal-app[data-theme] .terminal-theme-button { transition: none; }
+  .terminal-app[data-theme] .terminal-theme-button:hover,
+  .terminal-app .terminal-theme-button:active { transform: none; }
+  .terminal-app[data-theme] .terminal-theme-button > span { animation: none; }
 }

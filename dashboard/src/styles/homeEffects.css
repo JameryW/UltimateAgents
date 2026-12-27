@@ -97,8 +97,7 @@
   background: linear-gradient(90deg, transparent, var(--home-accent-teal), var(--home-accent-blue), transparent);
 }
 
-.home-page[data-theme] .home-language-option.is-active,
-.home-page[data-theme] .home-theme-option.is-active {
+.home-page[data-theme] .home-language-option.is-active {
   background: var(--home-switch-active-bg);
   color: var(--home-switch-active-ink);
   box-shadow: 0 4px 14px color-mix(in srgb, var(--home-accent-teal) 28%, transparent);

@@ -6,7 +6,7 @@ const home = readFileSync(new URL("../src/pages/HomePage.tsx", import.meta.url),
 const css = readFileSync(new URL("../src/styles/homeAurora.css", import.meta.url), "utf8");
 
 test("home page mounts the aurora layer last and drives a throttled fine-pointer spotlight", () => {
-  assert.match(home, /import "\.\.\/styles\/homeColor\.css";\nimport "\.\.\/styles\/homeAurora\.css";/);
+  assert.match(home, /import "\.\.\/styles\/homeColor\.css";\r?\nimport "\.\.\/styles\/homeAurora\.css";/);
   assert.match(home, /const homeRef = useRef<HTMLElement>\(null\);/);
   assert.match(home, /<main ref=\{homeRef\} className="home-page" data-language=\{language\} data-theme=\{theme\}>/);
   assert.match(home, /root\.querySelector<HTMLElement>\("\.home-hero"\)/);
@@ -33,7 +33,7 @@ test("aurora layer adds animated conic border rings, hero spotlight and breathin
     /\.home-page \.home-hero::before \{[\s\S]*?radial-gradient\(360px circle at var\(--home-pointer-x, 72%\) var\(--home-pointer-y, 30%\), var\(--home-pointer-glow-a\), transparent 64%\)[\s\S]*?radial-gradient\(260px circle at var\(--home-pointer-x, 72%\)[\s\S]*?opacity: 0;[\s\S]*?transition: opacity \.4s ease;/,
     /\.home-page\.has-home-pointer \.home-hero::before \{ opacity: 1; \}/,
     /\.home-page\[data-theme\] \.home-brand-mark \{ animation: home-mark-halo 6s ease-in-out infinite alternate; \}/,
-    /\.home-page\[data-theme\] \.home-theme-option\.is-active \{\s*animation: home-choice-halo 4\.8s ease-in-out infinite alternate;/,
+    /\.home-page\[data-theme\] \.home-theme-toggle \{\s*animation: home-choice-halo 4\.8s ease-in-out infinite alternate;/,
     /@keyframes home-border-orbit \{\s*to \{ --home-border-angle: 360deg; \}\s*\}/,
     /@keyframes home-mark-halo \{[\s\S]*?0 0 26px var\(--home-mark-glow-b\), 0 0 0 3px var\(--home-mark-glow-ring\);/,
     /@keyframes home-choice-halo \{[\s\S]*?0 4px 22px var\(--home-choice-glow-b\);/,
@@ -49,7 +49,7 @@ test("aurora effects fully respect prefers-reduced-motion", () => {
     ".home-page[data-theme] .home-runtime-card::after",
     ".home-page[data-theme] .home-final-cta::after",
     ".home-page[data-theme] .home-brand-mark",
-    ".home-page[data-theme] .home-theme-option.is-active",
+    ".home-page[data-theme] .home-theme-toggle",
   ]) {
     assert.ok(reduced.includes(selector), `reduced-motion block should include ${selector}`);
   }

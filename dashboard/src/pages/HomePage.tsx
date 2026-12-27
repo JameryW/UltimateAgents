@@ -47,8 +47,8 @@ import {
 const SHOWCASE_HREF = "#home-showcase";
 
 const PRODUCT_THEME_COPY = {
-  zh: { group: "界面主题", darkTitle: "暗色主题", lightTitle: "亮色主题" },
-  en: { group: "Color theme", darkTitle: "Dark theme", lightTitle: "Light theme" },
+  zh: { toDark: "切换到暗色主题", toLight: "切换到亮色主题" },
+  en: { toDark: "Switch to dark theme", toLight: "Switch to light theme" },
 } as const;
 
 const NAV_SECTION_IDS = [
@@ -504,28 +504,15 @@ export default function HomePage() {
                   </button>
                 ))}
               </div>
-              <div className="home-theme-switch" role="group" aria-label={themeCopy.group}>
-                <button
-                  type="button"
-                  className={`home-theme-option ${theme === "dark" ? "is-active" : ""}`}
-                  aria-pressed={theme === "dark"}
-                  aria-label={themeCopy.darkTitle}
-                  title={themeCopy.darkTitle}
-                  onClick={() => setTheme("dark")}
-                >
-                  <span aria-hidden="true">☾</span>
-                </button>
-                <button
-                  type="button"
-                  className={`home-theme-option ${theme === "light" ? "is-active" : ""}`}
-                  aria-pressed={theme === "light"}
-                  aria-label={themeCopy.lightTitle}
-                  title={themeCopy.lightTitle}
-                  onClick={() => setTheme("light")}
-                >
-                  <span aria-hidden="true">☀</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                className="home-theme-toggle"
+                aria-label={theme === "dark" ? themeCopy.toLight : themeCopy.toDark}
+                title={theme === "dark" ? themeCopy.toLight : themeCopy.toDark}
+                onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              >
+                <span key={theme} aria-hidden="true">{theme === "dark" ? "☾" : "☀"}</span>
+              </button>
             </div>
           </nav>
         </div>

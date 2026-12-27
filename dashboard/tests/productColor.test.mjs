@@ -6,7 +6,7 @@ const home = readFileSync(new URL("../src/pages/HomePage.tsx", import.meta.url),
 const css = readFileSync(new URL("../src/styles/homeColor.css", import.meta.url), "utf8");
 
 test("product color depth layer loads last and defines warm/cool atmospheric tokens", () => {
-  assert.match(home, /import "\.\.\/styles\/homeTheme\.css";\nimport "\.\.\/styles\/homeEffects\.css";\nimport "\.\.\/styles\/homeColor\.css";/);
+  assert.match(home, /import "\.\.\/styles\/homeTheme\.css";\r?\nimport "\.\.\/styles\/homeEffects\.css";\r?\nimport "\.\.\/styles\/homeColor\.css";/);
   for (const rule of [
     /--home-ambient-warm: rgba\(255, 151, 137, \.08\);/,
     /--home-ambient-lemon: rgba\(250, 202, 104, \.08\);/,

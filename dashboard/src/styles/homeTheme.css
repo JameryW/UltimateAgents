@@ -5,44 +5,49 @@
    tour intentionally keeps its dark "device" surfaces in both themes so the
    real product captures remain the focal point. */
 
-/* Explicit icon-only theme buttons (two compact circular controls). */
-.home-page .home-theme-switch {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 5px;
-}
-
-.home-page .home-theme-option {
+/* Single merged theme toggle: one circular icon button showing the current
+   theme; clicking switches to the other theme. */
+.home-page .home-theme-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
+  flex: none;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border: 1px solid rgba(214, 232, 227, .14);
+  border: 1px solid transparent;
   border-radius: 999px;
-  background: rgba(8, 15, 21, .55);
-  color: #81999d;
-  font-size: 14px;
+  background: linear-gradient(135deg, #a4f9db, #7ee7dd);
+  color: #07120f;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
-  transition: color .2s ease, background .2s ease, border-color .2s ease, box-shadow .2s ease, transform .18s ease;
+  box-shadow: 0 4px 16px rgba(126, 231, 221, .26), inset 0 1px 0 rgba(255, 255, 255, .55);
+  transition: filter .2s ease, box-shadow .2s ease, transform .18s ease;
 }
 
-.home-page .home-theme-option > span[aria-hidden] { font-size: 14px; font-weight: 400; line-height: 1; }
+.home-page .home-theme-toggle > span[aria-hidden] {
+  display: inline-flex;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1;
+  animation: home-theme-icon-in .36s cubic-bezier(.2, .75, .3, 1) both;
+}
 .home-page .home-language-option { white-space: nowrap; }
-.home-page .home-theme-option:hover {
-  border-color: rgba(139, 240, 204, .3);
-  background: rgba(20, 34, 42, .85);
-  color: #e0efeb;
-  transform: translateY(-1px);
+.home-page .home-theme-toggle:hover {
+  filter: brightness(1.06) saturate(1.08);
+  transform: translateY(-1px) rotate(-6deg);
 }
-.home-page .home-theme-option.is-active { border-color: transparent; color: #07120f; background: var(--home-mint); }
-.home-page .home-theme-option:focus-visible { outline: 1px solid var(--home-mint); outline-offset: 2px; }
+.home-page .home-theme-toggle:active { transform: translateY(0) scale(.96); }
+.home-page .home-theme-toggle:focus-visible { outline: 1px solid var(--home-mint); outline-offset: 2px; }
 
-/* Keep the brand lockup on one line and give the longer English labels room
-   for the added theme switch at desktop widths. */
+@keyframes home-theme-icon-in {
+  from { opacity: 0; transform: rotate(-70deg) scale(.55); }
+  to { opacity: 1; transform: rotate(0) scale(1); }
+}
+
+/* Keep the brand lockup on one line so the compact toggle and normal-gap
+   English navigation share row one without clipping. */
 .home-page .home-brand { flex: none; }
 .home-page .home-brand small { white-space: nowrap; }
 /* ══ Light theme ═══════════════════════════════════════════════════════════ */
@@ -102,24 +107,14 @@
 .home-page[data-theme="light"] .home-language-option:hover { color: #10262a; }
 .home-page[data-theme="light"] .home-language-option.is-active { color: #f5fffb; background: #0e7661; box-shadow: 0 3px 10px rgba(13, 118, 96, .2); }
 .home-page[data-theme="light"] .home-language-option:focus-visible { outline-color: #0d7660; }
-.home-page[data-theme="light"] .home-theme-option {
-  border-color: rgba(19, 67, 64, .16);
-  background: rgba(255, 255, 255, .66);
-  color: #4d6b71;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8);
-}
-.home-page[data-theme="light"] .home-theme-option:hover {
-  border-color: rgba(13, 118, 96, .34);
-  background: #fff;
-  color: #10262a;
-}
-.home-page[data-theme="light"] .home-theme-option.is-active {
+.home-page[data-theme="light"] .home-theme-toggle {
   border-color: transparent;
   background: linear-gradient(135deg, #0e8068, #176b9a);
   color: #f5fffb;
-  box-shadow: 0 4px 14px rgba(13, 118, 96, .22);
+  box-shadow: 0 4px 14px rgba(13, 118, 96, .24), inset 0 1px 0 rgba(255, 255, 255, .25);
 }
-.home-page[data-theme="light"] .home-theme-option:focus-visible { outline-color: #0d7660; }
+.home-page[data-theme="light"] .home-theme-toggle:hover { filter: brightness(1.06) saturate(1.08); }
+.home-page[data-theme="light"] .home-theme-toggle:focus-visible { outline-color: #0d7660; }
 
 /* Hero ------------------------------------------------------------------ */
 .home-page[data-theme="light"] .home-eyebrow,
@@ -434,11 +429,10 @@
   .home-page[data-theme="light"] .home-nav-links { border-top-color: rgba(19, 67, 64, .09); }
   .home-page .home-nav-link { padding: 5px 6px; font-size: 12px; }
   .home-page .home-language-switch { grid-area: lang; justify-self: end; }
-  .home-page .home-theme-switch { grid-area: theme; justify-self: end; }
+  .home-page .home-theme-toggle { grid-area: theme; justify-self: end; }
   .home-page .home-language-option { min-width: 29px; padding: 5px 7px; font-size: 11px; }
-  .home-page .home-theme-switch { gap: 4px; }
-  .home-page .home-theme-option { width: 28px; height: 28px; padding: 0; font-size: 13px; }
-  .home-page .home-theme-option > span[aria-hidden] { font-size: 13px; }
+  .home-page .home-theme-toggle { width: 30px; height: 30px; padding: 0; font-size: 14px; }
+  .home-page .home-theme-toggle > span[aria-hidden] { font-size: 14px; }
   .home-page .home-nav-right .home-language-switch { margin-left: 0; }
 }
 
@@ -447,9 +441,8 @@
   .home-page .home-brand { gap: 6px; }
   .home-page .home-brand strong { font-size: 13px; }
   .home-page .home-language-option { padding: 5px 6px; font-size: 10.5px; }
-  .home-page .home-theme-switch { gap: 3px; }
-  .home-page .home-theme-option { width: 26px; height: 26px; padding: 0; font-size: 12px; }
-  .home-page .home-theme-option > span[aria-hidden] { font-size: 12px; }
+  .home-page .home-theme-toggle { width: 28px; height: 28px; padding: 0; font-size: 13px; }
+  .home-page .home-theme-toggle > span[aria-hidden] { font-size: 13px; }
 }
 
 @media (max-width: 340px) {
@@ -457,6 +450,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .home-page .home-theme-option { transition: none; }
-  .home-page .home-theme-option:hover { transform: none; }
+  .home-page .home-theme-toggle { transition: none; }
+  .home-page .home-theme-toggle:hover,
+  .home-page .home-theme-toggle:active { transform: none; }
+  .home-page .home-theme-toggle > span[aria-hidden] { animation: none; }
 }

@@ -86,11 +86,12 @@ real-screenshot tour directly below the hero and metrics:
   the last 11px labels were nudged up, and the footer gained a localised
   **Back to top** anchor. Sign-in gallery captures were regenerated with the
   new `UA` mark.
-- **Dark / light theme, dark by default**: the product header now carries two
-  compact, icon-only circular buttons (`☾` dark / `☀` light) beside the
-  language switch, with no visible text labels; localized accessible names
-  (`暗色主题 / 亮色主题` or `Dark theme / Light theme`) and tooltips preserve
-  clarity for screen readers and hover. They use the shared `useTheme` hook and
+- **Dark / light theme, dark by default**: the product header now carries one
+  merged icon-only circular toggle beside the language switch. It shows the
+  current theme icon (`☾` dark / `☀` light), morphs to the other icon on
+  toggle, and has no visible text; localized action labels/tooltips
+  (`切换到亮色主题 / 切换到暗色主题`, English `Switch to light theme / Switch to dark theme`)
+  preserve clarity for screen readers and hover. It uses the shared `useTheme` hook and
   `uc_dashboard_theme` key, so the choice persists across reloads and carries
   between the product home, sign-in screen and operations dashboard. First
   visits always start dark regardless of OS preference. The light theme is an
@@ -100,11 +101,12 @@ real-screenshot tour directly below the hero and metrics:
   hues, a light system map/workflow/replay/CTA and matching footer. The
   screenshot tour deliberately remains a dark device showcase so the real
   captures stay the focal point. On `≤700px` the header becomes two rows —
-  brand + language + theme switches on row one, scrollable navigation links on
+  brand + language switch + theme toggle on row one, scrollable navigation links on
   row two — with tighter sizing at `≤370px` and a mark-only brand at `≤340px`.
-  The brand lockup stays on one line; the compact icon-only theme buttons
+  The brand lockup stays on one line; the compact icon-only theme toggle
   leave enough room for English desktop navigation to keep its normal gap so
-  all eight links and both switches fit at 1600px without clipping.
+  all eight links, the language switch and the merged theme toggle fit at
+  1600px without clipping.
 - **Color & motion layer (`homeEffects.css`)**: the light palette now spans
   teal, cyan, cobalt, violet, amber and rose instead of a single green accent.
   Display headings and section kickers use an animated teal→blue→violet
@@ -206,10 +208,11 @@ terminal/command-center aesthetic:
   the other views; Tailwind 10–11px micro labels are raised to 12–12.5px,
   and `text-xs` supporting copy to 13px. Restricted/offline states remain
   explicit (Offline badge, "unavailable" wording) instead of looking empty.
-- **Dark / light switch, dark by default**: the topbar carries two compact
-  icon-only circular buttons (`☾` / `☀`) with localized `aria-label` /
-  `title` and `aria-pressed` state, visible on desktop, tablet and phone
-  (compact at `≤360px`), with no visible text labels. A first visit always
+- **Dark / light switch, dark by default**: the topbar carries one merged
+  icon-only circular toggle showing the current theme icon (`☾` / `☀`) with
+  localized action `aria-label` / `title` and a rotation/scale icon morph on
+  switch, visible on desktop, tablet and phone (compact at `≤360px`), with no
+  visible text labels. A first visit always
   starts in dark mode regardless of the operating system's
   `prefers-color-scheme`; only an explicit choice switches the theme and is
   persisted under `uc_dashboard_theme`. The preference is applied before
@@ -247,8 +250,8 @@ terminal/command-center aesthetic:
   inputs, 49px inputs and submit button, 12px error copy and 11.5px security
   note. Responsive refinements at 1160px, 880px and 480px keep the form within
   a 390×844 phone viewport and preserve the compact mobile brand header.
-  The brandline now also carries the same two icon-only circular buttons
-  (`☾` / `☀`, `aria-pressed`, localized `aria-label` / tooltip, no visible
+  The brandline now also carries the same merged icon-only circular toggle
+  (`☾` / `☀`, localized action `aria-label` / tooltip, icon morph, no visible
   text): a first visit shows
   the dark sign-in surface even when the OS prefers light; an explicit choice
   persists under `uc_dashboard_theme` and carries straight into the dashboard
@@ -260,7 +263,10 @@ terminal/command-center aesthetic:
   command rows with 11.5px hints and a 11.5px footer. The `?` help sheet
   widens to 720px with an 18px title, 13px shortcut rows, clearer keycaps
   and 11.5px section labels; both scale down at `≤620px` without changing
-  keyboard navigation, Escape dismissal or focus return.
+  keyboard navigation, Escape dismissal or focus return. The palette keeps
+  Tab focus trapped inside the dialog, restores the opener on close, ignores
+  IME composition Enter/arrow keys, and exposes combobox/listbox/option
+  semantics with `aria-activedescendant` for assistive technology.
 - **Color & motion layer for the operations shell**: extends the product
   page's multi-hue direction into the terminal and sign-in surfaces. The main
   panel gains slowly breathing blue/violet/teal ambient washes; the brand
@@ -403,3 +409,23 @@ The browser stores them separately as `uc_dashboard_token` and
 behavior. `GET /dashboard/api/auth/status` returns `{auth_required,
 authenticated}` for initial loading, and logout clears both values. Rotating
 the username, password, or signing secret invalidates existing sessions.
+
+The browser treats both `GET /dashboard/api/auth/status` and
+`POST /dashboard/api/auth/login` as bounded requests: each has a 10-second hard
+deadline with `AbortController`, and a stalled response body also times out.
+A status-probe failure (HTTP error, network failure, invalid JSON or timeout)
+stays fail-closed on the login screen and surfaces `statusError` plus
+`retryStatus` for a retry control; a login timeout restores the form with the
+reason shown, so the operator can retry immediately. The legacy
+`connectionError` flag is retained only for compatibility and is never set by
+a status failure, so it cannot bypass the login gate.
+
+Session expiry is tracked in epoch milliseconds from the login response's
+`expires_at` / `expires_in` (falling back to the `exp` in a legacy `ucs1`
+payload) and stored as `uc_session_expires_at`. When the deadline passes, the
+hook clears `uc_dashboard_token`, `uc_gateway_token` and the deadline and
+returns to the login screen with an expired-session notice; `getGatewayToken()`
+also refuses to attach an expired session's Gateway bearer. Logout performs the
+same cleanup. The signed session TTL covers browser REST/SSE (and the browser
+timer stops sending/using the capability), while the shared static Gateway
+bearer itself remains valid until `UC_DASHBOARD_TOKEN` is rotated.

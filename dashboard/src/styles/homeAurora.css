@@ -97,7 +97,7 @@
 /* Breathing halos on the brand mark and active theme choice ---------------- */
 .home-page[data-theme] .home-brand-mark { animation: home-mark-halo 6s ease-in-out infinite alternate; }
 
-.home-page[data-theme] .home-theme-option.is-active {
+.home-page[data-theme] .home-theme-toggle {
   animation: home-choice-halo 4.8s ease-in-out infinite alternate;
 }
 
@@ -119,7 +119,7 @@
   .home-page[data-theme] .home-runtime-card::after,
   .home-page[data-theme] .home-final-cta::after,
   .home-page[data-theme] .home-brand-mark,
-  .home-page[data-theme] .home-theme-option.is-active {
+  .home-page[data-theme] .home-theme-toggle {
     animation: none !important;
   }
   .home-page .home-hero::before { display: none; }

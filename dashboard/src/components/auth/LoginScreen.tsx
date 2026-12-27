@@ -75,28 +75,15 @@ export function LoginScreen({ onLogin, loginError, theme = "dark", onSetTheme }:
                 <strong>ULTIMATE<span>AGENTS</span></strong>
                 <small>GENERAL AGENT RUNTIME</small>
               </div>
-              <div className="uc-login-theme-switch" role="group" aria-label="界面主题">
-                <button
-                  type="button"
-                  className={theme === "dark" ? "is-active" : ""}
-                  aria-pressed={theme === "dark"}
-                  aria-label="暗色主题"
-                  title="暗色主题"
-                  onClick={() => onSetTheme?.("dark")}
-                >
-                  <span aria-hidden="true">☾</span>
-                </button>
-                <button
-                  type="button"
-                  className={theme === "light" ? "is-active" : ""}
-                  aria-pressed={theme === "light"}
-                  aria-label="亮色主题"
-                  title="亮色主题"
-                  onClick={() => onSetTheme?.("light")}
-                >
-                  <span aria-hidden="true">☀</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                className="uc-login-theme-toggle"
+                aria-label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+                title={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}
+                onClick={() => onSetTheme?.(theme === "dark" ? "light" : "dark")}
+              >
+                <span key={theme} aria-hidden="true">{theme === "dark" ? "☾" : "☀"}</span>
+              </button>
             </div>
             <div className="uc-login-brandcopy">
               <div className="uc-login-kicker"><i aria-hidden="true" />OPERATIONS · COMMAND CENTER</div>
