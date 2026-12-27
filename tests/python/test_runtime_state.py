@@ -20,8 +20,13 @@ def locked_windows_checkpoint(tmp_path):
     api = ctypes.WinDLL("kernel32", use_last_error=True)
     api.CreateFileW.restype = wintypes.HANDLE
     api.CreateFileW.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
     ]
     api.CloseHandle.argtypes = [wintypes.HANDLE]
     handle = api.CreateFileW(str(path), 0x80000000, 3, None, 3, 0, None)
@@ -99,6 +104,33 @@ def exercise_records(factory):
         )
     assert stores[0].get("fixture", "counter") == {"count": 80}
     assert stores[1].records("fixture") == [{"key": "counter", "count": 80}]
+
+
+def test_delete_is_namespace_scoped_version_guarded_and_idempotent(tmp_path):
+    from ultimate_agents.runtime_state import RecordConflictError
+
+    state = RuntimeState(tmp_path / "state.db", database_url="")
+    state.mutate("alpha", "same-key", lambda _old: {"value": "alpha"})
+    state.mutate("beta", "same-key", lambda _old: {"value": "beta"})
+    current = state.versioned_get("alpha", "same-key")
+    assert current is not None
+
+    assert state.delete("alpha", "missing") is False
+    with pytest.raises(RecordConflictError):
+        state.delete("alpha", "same-key", expected_version=current.version + 1)
+    # The failed version guard changed nothing in either namespace.
+    assert state.get("alpha", "same-key") == {"value": "alpha"}
+    assert state.get("beta", "same-key") == {"value": "beta"}
+
+    assert state.delete("alpha", "same-key", expected_version=current.version) is True
+    assert state.get("alpha", "same-key") is None
+    assert state.get("beta", "same-key") == {"value": "beta"}
+    assert state.delete("alpha", "same-key") is False
+
+    # An unversioned delete removes only the exact namespace/key pair.
+    assert state.delete("beta", "same-key") is True
+    assert state.records("alpha") == []
+    assert state.records("beta") == []
 
 
 def test_sqlite_concurrent_records(tmp_path):

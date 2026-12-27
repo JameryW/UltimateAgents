@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parseLoginResponse } from "../src/lib/authLogin.ts";
+import { compactDiffLines, diffLines, isDiffGap } from "../src/lib/enterpriseDiff.ts";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const panel = read("../src/components/panels/EnterpriseGovernancePanel.tsx");
@@ -135,11 +136,13 @@ test("access panel implements real user, role and audit management with capabili
     "enterpriseApi.accessOverview",
     "enterpriseApi.listRoles",
     "enterpriseApi.listUsers",
+    "enterpriseApi.listSessions",
     "enterpriseApi.listAudit",
     "enterpriseApi.createUser",
     "enterpriseApi.updateUser",
     "enterpriseApi.resetPassword",
     "enterpriseApi.revokeSessions",
+    "enterpriseApi.revokeSession",
     "enterpriseApi.createRole",
     "enterpriseApi.updateRole",
     "enterpriseApi.deleteRole",
@@ -155,6 +158,17 @@ test("access panel implements real user, role and audit management with capabili
   assert.match(accessPanel, /再次点击确认删除/);
   assert.match(accessPanel, /const isSelf = userDraft\.mode === "edit" && userDraft\.username === principal\.username;/);
   assert.match(accessPanel, /isSelf \? \{\} : \{ active: userDraft\.active, bindings \}/);
+  assert.match(accessPanel, /id="ent-sessions-title"/);
+  assert.match(accessPanel, /每个目录登录都会注册独立会话；退出只撤销当前设备/);
+  assert.match(accessPanel, /const canRevoke = \(canManage \|\| session\.self\) && !session\.current;/);
+  assert.match(accessPanel, /enterpriseApi\.revokeSession\(session\.id\)/);
+  assert.match(accessPanel, /session\.user_agent \|\| "未知设备"/);
+  assert.match(accessPanel, /const userEditorRef = useRef<HTMLFormElement>\(null\);/);
+  assert.match(accessPanel, /editor\.scrollIntoView\(\{ behavior: reduced \? "auto" : "smooth", block: "nearest" \}\)/);
+  assert.match(accessPanel, /editor\.querySelector<HTMLInputElement>\("input:not\(\[disabled\]\)"\)\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(accessPanel, /secretRef\.current\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(accessPanel, /if \(event\.key === "Escape"\) setUserDraft\(null\)/);
+  assert.match(accessPanel, /if \(event\.key === "Escape"\) setRoleDraft\(null\)/);
   assert.doesNotMatch(accessPanel, /dangerouslySetInnerHTML|innerHTML\s*=/);
 });
 
@@ -200,6 +214,8 @@ test("typed enterprise API uses Bearer headers, encodes ids and bounds error det
   assert.match(api, /readonly requiredPermission\?: string;/);
   assert.match(api, /encodeURIComponent\(username\)/);
   assert.match(api, /encodeURIComponent\(entryId\)/);
+  assert.match(api, /listSessions: \(params = \{\}, signal\) =>/);
+  assert.match(api, /revokeSession: \(sessionId\) =>[\s\S]*?method: "DELETE"/);
   assert.doesNotMatch(api, /[?&]token=|token=\$\{|access_token=/);
   assert.match(api, /export function splitTags/);
   assert.match(api, /slice\(0, 20\)/);
@@ -225,4 +241,70 @@ test("enterprise console styling covers both themes, focus rings, responsive col
   assert.match(css, /@keyframes ent-spin/);
   // No broad theme leaks outside the scoped console.
   assert.doesNotMatch(css, /^\.ent-/m);
+});
+
+test("revision line diff reports additions/removals with stable line numbers and compact context", () => {
+  assert.deepEqual(diffLines("same\nsame", "same\nsame"), {
+    lines: [
+      { kind: "same", text: "same", oldLine: 1, newLine: 1 },
+      { kind: "same", text: "same", oldLine: 2, newLine: 2 },
+    ],
+    added: 0,
+    removed: 0,
+    truncated: false,
+  });
+  const changed = diffLines("alpha\nold line\nomega", "alpha\nnew line\nomega\nextra");
+  assert.equal(changed.added, 2);
+  assert.equal(changed.removed, 1);
+  assert.equal(changed.truncated, false);
+  assert.deepEqual(
+    changed.lines.map((line) => `${line.kind}:${line.oldLine ?? "-"}:${line.newLine ?? "-"}:${line.text}`),
+    [
+      "same:1:1:alpha",
+      "remove:2:-:old line",
+      "add:-:2:new line",
+      "same:3:3:omega",
+      "add:-:4:extra",
+    ],
+  );
+  assert.equal(diffLines("", "first\nsecond").added, 2);
+  assert.equal(diffLines("only\nold", "").removed, 2);
+  assert.deepEqual(diffLines("same", "same\n").added, 0, "a trailing newline alone is not a change");
+
+  const longBefore = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\n");
+  const longAfter = longBefore.replace("line 6", "line six").replace("line 12", "line twelve");
+  const compact = compactDiffLines(diffLines(longBefore, longAfter).lines, 2);
+  assert.ok(compact.some(isDiffGap));
+  assert.ok(compact.some((row) => !isDiffGap(row) && row.kind === "remove" && row.text === "line 6"));
+  assert.ok(compact.some((row) => !isDiffGap(row) && row.kind === "add" && row.text === "line six"));
+  const gap = compact.find(isDiffGap);
+  assert.ok(gap && gap.count >= 1);
+  assert.ok(compact.length < diffLines(longBefore, longAfter).lines.length);
+});
+
+test("revision diff is bounded for very large documents", () => {
+  const before = Array.from({ length: 1000 }, (_, index) => `old ${index}`).join("\n");
+  const after = Array.from({ length: 1000 }, (_, index) => `new ${index}`).join("\n");
+  const result = diffLines(before, after);
+  assert.equal(result.truncated, true);
+  assert.equal(result.added, 1000);
+  assert.equal(result.removed, 1000);
+  assert.equal(result.lines.length, 2000);
+  assert.equal(result.lines[0].kind, "remove");
+  assert.equal(result.lines.at(-1).kind, "add");
+});
+
+test("knowledge panel exposes review diffs and scroll/focus management hooks", () => {
+  assert.match(knowledgePanel, /import \{ compactDiffLines, diffLines, isDiffGap \} from "@\/lib\/enterpriseDiff";/);
+  assert.match(knowledgePanel, /const revisionComparison = useMemo\(\(\) => \{/);
+  assert.match(knowledgePanel, /rows: compactDiffLines\(diff\.lines, 2\)/);
+  assert.match(knowledgePanel, /修订差异/);
+  assert.match(knowledgePanel, /ent-diff-body/);
+  assert.match(knowledgePanel, /row\.kind === "add" \? "\+" : row\.kind === "remove" \? "−" : " "/);
+  assert.match(knowledgePanel, /className="ent-card ent-kb-detail-card"[^>]*aria-labelledby="ent-kb-detail-title"|ref=\{detailRef\} className="ent-card ent-kb-detail-card"/);
+  assert.match(knowledgePanel, /window\.matchMedia\("\(max-width: 1180px\)"\)/);
+  assert.match(knowledgePanel, /input:not\(\[disabled\]\)"\)\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(css, /\.terminal-app \.ent-diff-line\.is-add \{[\s\S]*?background: color-mix\(in srgb, var\(--eg-mint\) 11%, transparent\);/);
+  assert.match(css, /\.terminal-app \.ent-diff-line\.is-remove \{[\s\S]*?background: var\(--eg-danger-bg\);/);
+  assert.match(css, /\.terminal-app \.ent-diff-body \{[\s\S]*?max-height: 360px;[\s\S]*?overflow: auto;/);
 });

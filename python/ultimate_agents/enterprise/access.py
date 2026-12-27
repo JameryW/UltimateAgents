@@ -49,6 +49,7 @@ from .base import (
 
 USERS_NAMESPACE = "enterprise_users"
 ROLES_NAMESPACE = "enterprise_roles"
+SESSIONS_NAMESPACE = "enterprise_sessions"
 ENTERPRISE_TOKEN_PREFIX = "uce1"
 _TOKEN_CONTEXT = b"ultimateagents.enterprise.session.v1"
 _PASSWORD_CONTEXT = b"ultimateagents.enterprise.session.password.v1"
@@ -61,6 +62,10 @@ MAX_ROLES_PER_USER = 32
 MAX_PROJECTS_PER_BINDING = 100
 MAX_USERS_PAGE = 100
 MAX_CUSTOM_ROLES = 100
+MAX_SESSIONS_PAGE = 100
+SESSION_SCAN_LIMIT = 5000
+MAX_USER_AGENT_LENGTH = 240
+MAX_CLIENT_HOST_LENGTH = 80
 
 _USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
 _PROJECT_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
@@ -378,9 +383,9 @@ class EnterpriseSessionSigner:
             hashlib.sha256,
         ).digest()
 
-    def issue(
+    def issue_with_claims(
         self, subject: str, session_version: int, *, now: float | None = None
-    ) -> tuple[str, int]:
+    ) -> tuple[str, int, dict[str, Any]]:
         issued_at = int(time.time() if now is None else now)
         expires_at = issued_at + self.ttl_seconds
         payload = {
@@ -396,7 +401,14 @@ class EnterpriseSessionSigner:
         )
         signing_input = f"{ENTERPRISE_TOKEN_PREFIX}.{encoded}".encode("ascii")
         signature = hmac.new(self._signing_key, signing_input, hashlib.sha256).digest()
-        return f"{ENTERPRISE_TOKEN_PREFIX}.{encoded}.{_b64url_encode(signature)}", expires_at
+        token = f"{ENTERPRISE_TOKEN_PREFIX}.{encoded}.{_b64url_encode(signature)}"
+        return token, expires_at, payload
+
+    def issue(
+        self, subject: str, session_version: int, *, now: float | None = None
+    ) -> tuple[str, int]:
+        token, expires_at, _payload = self.issue_with_claims(subject, session_version, now=now)
+        return token, expires_at
 
     def verify(self, token: object, *, now: float | None = None) -> dict[str, Any] | None:
         if not isinstance(token, str) or len(token) > 4096:
@@ -1198,6 +1210,8 @@ class AccessControlService:
             return updated
 
         updated = self.state.mutate(USERS_NAMESPACE, normalized, change)
+        if "active" in changed_fields:
+            self._delete_user_sessions(normalized)
         if changed_fields:
             self.audit.append(
                 actor=actor.id,
@@ -1252,6 +1266,7 @@ class AccessControlService:
             return updated
 
         updated = self.state.mutate(USERS_NAMESPACE, normalized, change)
+        self._delete_user_sessions(normalized)
         self.audit.append(
             actor=actor.id,
             action="access.user.password_reset",
@@ -1290,6 +1305,7 @@ class AccessControlService:
             return updated
 
         updated = self.state.mutate(USERS_NAMESPACE, normalized, change)
+        self._delete_user_sessions(normalized)
         self.audit.append(
             actor=actor.id,
             action="access.user.sessions_revoked",
@@ -1299,7 +1315,13 @@ class AccessControlService:
         return self._serialize_user(updated)
 
     def change_own_password(
-        self, actor: Principal, *, current_password: Any, new_password: Any
+        self,
+        actor: Principal,
+        *,
+        current_password: Any,
+        new_password: Any,
+        user_agent: str = "",
+        client_host: str = "",
     ) -> dict[str, Any]:
         if actor.is_owner:
             raise ValidationError(
@@ -1342,9 +1364,11 @@ class AccessControlService:
             return updated
 
         updated = self.state.mutate(USERS_NAMESPACE, actor.username, change)
-        token, expires_at = self.signer.issue(
+        self._delete_user_sessions(actor.username)
+        token, expires_at, payload = self.signer.issue_with_claims(
             actor.username, int(updated["session_version"]), now=now_ts
         )
+        self._store_session(payload, user_agent=user_agent, client_host=client_host)
         self.audit.append(
             actor=actor.id,
             action="access.user.password_changed",
@@ -1358,10 +1382,241 @@ class AccessControlService:
             "token_type": "bearer",
             "expires_in": self.signer.ttl_seconds,
             "expires_at": expires_at,
+            "session_id": payload["jti"],
         }
 
+    # ── durable session registry ───────────────────────────────────────
+
+    @staticmethod
+    def _session_key(username: str, jti: str) -> str:
+        return f"{username}:{jti}"
+
+    @staticmethod
+    def _clean_session_text(value: Any, max_len: int) -> str:
+        if not isinstance(value, str):
+            return ""
+        text = re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()
+        return text[:max_len]
+
+    def _store_session(
+        self,
+        payload: dict[str, Any],
+        *,
+        user_agent: str = "",
+        client_host: str = "",
+    ) -> dict[str, Any]:
+        username = str(payload["sub"])
+        jti = str(payload["jti"])
+        record = {
+            "id": jti,
+            "username": username,
+            "issued_at": int(payload["iat"]),
+            "expires_at": int(payload["exp"]),
+            "created_at": utc_now_iso(int(payload["iat"])),
+            "expires_at_iso": utc_now_iso(int(payload["exp"])),
+            "session_version": int(payload["ver"]),
+            "user_agent": self._clean_session_text(user_agent, MAX_USER_AGENT_LENGTH),
+            "client_host": self._clean_session_text(client_host, MAX_CLIENT_HOST_LENGTH),
+        }
+        self.state.mutate(
+            SESSIONS_NAMESPACE,
+            self._session_key(username, jti),
+            lambda current: record if not current else current,
+        )
+        return record
+
+    def _user_session_rows(self, username: str) -> list[tuple[str, dict[str, Any]]]:
+        rows: list[tuple[str, dict[str, Any]]] = []
+        after = ""
+        prefix = f"{username}:"
+        while True:
+            page = self.state.query(SESSIONS_NAMESPACE, prefix=prefix, after=after, limit=500)
+            if not page:
+                break
+            for row in page:
+                key = str(row.get("key") or "")
+                if key:
+                    rows.append((key, {k: v for k, v in row.items() if k != "key"}))
+            after = str(page[-1].get("key", after))
+            if len(page) < 500:
+                break
+        return rows
+
+    def _delete_user_sessions(self, username: str) -> int:
+        removed = 0
+        for key, _record in self._user_session_rows(username):
+            if self.state.delete(SESSIONS_NAMESPACE, key):
+                removed += 1
+        return removed
+
+    def _prune_user_sessions(
+        self,
+        username: str,
+        *,
+        now_epoch: int,
+        current_version: int | None = None,
+    ) -> None:
+        for key, record in self._user_session_rows(username):
+            try:
+                expires_at = int(record.get("expires_at") or 0)
+                version = int(record.get("session_version") or 0)
+            except (TypeError, ValueError):
+                self.state.delete(SESSIONS_NAMESPACE, key)
+                continue
+            if expires_at <= now_epoch or (
+                current_version is not None and version != current_version
+            ):
+                self.state.delete(SESSIONS_NAMESPACE, key)
+
+    def _live_session_rows(
+        self,
+        *,
+        now_epoch: int,
+        username: str | None = None,
+        cleanup: bool = True,
+    ) -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
+        """Return ``(key, record, user)`` for live sessions only."""
+
+        if username is not None:
+            rows = self._user_session_rows(username)
+        else:
+            rows = []
+            after = ""
+            while True:
+                page = self.state.query(SESSIONS_NAMESPACE, after=after, limit=500)
+                if not page:
+                    break
+                for row in page:
+                    key = str(row.get("key") or "")
+                    if key:
+                        rows.append((key, {k: v for k, v in row.items() if k != "key"}))
+                after = str(page[-1].get("key", after))
+                if len(page) < 500:
+                    break
+        live: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        user_cache: dict[str, dict[str, Any] | None] = {}
+        for key, record in rows:
+            try:
+                expires_at = int(record.get("expires_at") or 0)
+                version = int(record.get("session_version") or 0)
+            except (TypeError, ValueError):
+                if cleanup:
+                    self.state.delete(SESSIONS_NAMESPACE, key)
+                continue
+            owner = str(record.get("username") or "")
+            if not owner or expires_at <= now_epoch:
+                if cleanup:
+                    self.state.delete(SESSIONS_NAMESPACE, key)
+                continue
+            if owner not in user_cache:
+                user_cache[owner] = self._get_user(owner)
+            user = user_cache[owner]
+            if (
+                not isinstance(user, dict)
+                or not user.get("active")
+                or int(user.get("session_version") or 1) != version
+            ):
+                if cleanup:
+                    self.state.delete(SESSIONS_NAMESPACE, key)
+                continue
+            live.append((key, record, user))
+        return live
+
+    def list_sessions(
+        self,
+        actor: Principal,
+        *,
+        username: str | None = None,
+        limit: int = 50,
+        current_token: object | None = None,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        self.require(actor, "access.read", action="access.sessions.list")
+        if type(limit) is not int or not 1 <= limit <= MAX_SESSIONS_PAGE:
+            raise ValidationError(
+                f"limit must be between 1 and {MAX_SESSIONS_PAGE}", code="invalid_limit"
+            )
+        now_epoch = int(time.time() if now is None else now)
+        normalized: str | None = None
+        if username is not None and str(username).strip():
+            normalized = _normalize_username(username)
+            if self._get_user(normalized) is None:
+                return {"items": [], "total": 0, "limit": limit}
+        rows = self._live_session_rows(now_epoch=now_epoch, username=normalized)
+        current_jti = ""
+        if current_token is not None:
+            claims = self.signer.verify(current_token, now=now_epoch)
+            if claims is not None:
+                current_jti = str(claims.get("jti") or "")
+        items: list[dict[str, Any]] = []
+        for _key, record, user in rows:
+            session_owner = str(record.get("username") or "")
+            jti = str(record.get("id") or "")
+            items.append(
+                {
+                    "id": jti,
+                    "username": session_owner,
+                    "display_name": str(user.get("display_name") or session_owner),
+                    "created_at": str(record.get("created_at") or ""),
+                    "expires_at": int(record.get("expires_at") or 0),
+                    "expires_at_iso": str(record.get("expires_at_iso") or ""),
+                    "user_agent": str(record.get("user_agent") or ""),
+                    "client_host": str(record.get("client_host") or ""),
+                    "current": bool(current_jti and jti == current_jti),
+                    "self": actor.username == session_owner,
+                }
+            )
+        items.sort(key=lambda item: (-int(item["expires_at"]), item["id"]))
+        total = len(items)
+        return {"items": items[:limit], "total": total, "limit": limit}
+
+    def revoke_session(
+        self,
+        actor: Principal,
+        session_id: Any,
+        *,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(session_id, str) or not re.fullmatch(r"[a-f0-9]{24}", session_id):
+            raise NotFoundError("Session not found", code="session_not_found")
+        now_epoch = int(time.time() if now is None else now)
+        target: tuple[str, dict[str, Any], dict[str, Any]] | None = None
+        for key, record, user in self._live_session_rows(now_epoch=now_epoch):
+            if str(record.get("id") or "") == session_id:
+                target = (key, record, user)
+                break
+        if target is None:
+            raise NotFoundError("Session not found", code="session_not_found")
+        key, record, user = target
+        session_owner = str(record.get("username") or "")
+        if actor.username != session_owner:
+            self.require(
+                actor,
+                "access.manage",
+                action="access.session.revoke",
+                resource_type="session",
+                resource_id=session_id,
+            )
+            self._assert_actor_covers_target(actor, self._principal_from_user(user))
+        if not self.state.delete(SESSIONS_NAMESPACE, key):
+            raise NotFoundError("Session not found", code="session_not_found")
+        self.audit.append(
+            actor=actor.id,
+            action="access.session.revoked",
+            resource_type="session",
+            resource_id=session_id,
+            details={"username": session_owner, "self_revoked": actor.username == session_owner},
+        )
+        return {"revoked": True, "session_id": session_id, "username": session_owner}
+
     def authenticate(
-        self, username: Any, password: Any, *, now: float | None = None
+        self,
+        username: Any,
+        password: Any,
+        *,
+        now: float | None = None,
+        user_agent: str = "",
+        client_host: str = "",
     ) -> dict[str, Any] | None:
         if (
             not isinstance(username, str)
@@ -1382,9 +1637,14 @@ class AccessControlService:
         if not isinstance(user, dict) or not valid or not user.get("active"):
             return None
         current = time.time() if now is None else float(now)
-        token, expires_at = self.signer.issue(
+        session_version = int(user.get("session_version") or 1)
+        self._prune_user_sessions(
+            normalized, now_epoch=int(current), current_version=session_version
+        )
+        token, expires_at, payload = self.signer.issue_with_claims(
             normalized, int(user.get("session_version") or 1), now=current
         )
+        self._store_session(payload, user_agent=user_agent, client_host=client_host)
         login_at = utc_now_iso(current)
 
         def record_login(old: dict[str, Any]) -> dict[str, Any]:
@@ -1403,6 +1663,7 @@ class AccessControlService:
             "expires_at": expires_at,
             "username": normalized,
             "display_name": str((fresh or user).get("display_name") or normalized),
+            "session_id": payload["jti"],
         }
 
     def verify_session(self, token: object, *, now: float | None = None) -> Principal | None:
@@ -1414,16 +1675,24 @@ class AccessControlService:
             return None
         if int(user.get("session_version") or 1) != int(payload["ver"]):
             return None
+        jti = str(payload["jti"])
+        session = self.state.get(SESSIONS_NAMESPACE, self._session_key(str(payload["sub"]), jti))
+        if not isinstance(session, dict):
+            return None
+        try:
+            if (
+                session.get("id") != jti
+                or session.get("username") != payload["sub"]
+                or int(session.get("expires_at") or 0) != int(payload["exp"])
+                or int(session.get("session_version") or 0) != int(payload["ver"])
+            ):
+                return None
+        except (TypeError, ValueError):
+            return None
         return self._principal_from_user(user)
 
     def logout_session(self, token: object, *, now: float | None = None) -> int:
-        """Revoke the directory session generation behind ``token``.
-
-        Directory sessions are stateless and generation-bound rather than held
-        in a process-local deny-list, so logout bumps the user's session
-        generation on the shared RuntimeState. This immediately invalidates the
-        presented token and any sibling sessions for that directory user.
-        """
+        """Revoke only the individual registered session behind ``token``."""
 
         payload = self.signer.verify(token, now=now)
         if payload is None:
@@ -1434,27 +1703,16 @@ class AccessControlService:
             return 0
         if int(user.get("session_version") or 1) != int(payload["ver"]):
             return 0
-        changed = {"revoked": False}
-
-        def change(current: dict[str, Any]) -> dict[str, Any]:
-            if not current or int(current.get("session_version") or 1) != int(payload["ver"]):
-                return current
-            updated = dict(current)
-            updated["session_version"] = int(current.get("session_version") or 1) + 1
-            updated["updated_at"] = utc_now_iso(time.time() if now is None else now)
-            updated["updated_by"] = username
-            changed["revoked"] = True
-            return updated
-
-        self.state.mutate(USERS_NAMESPACE, username, change)
-        if not changed["revoked"]:
+        jti = str(payload["jti"])
+        key = self._session_key(username, jti)
+        if not self.state.delete(SESSIONS_NAMESPACE, key):
             return 0
         self.audit.append(
             actor=username,
             action="auth.logout",
             resource_type="session",
-            resource_id=username,
-            details={"method": "directory_session", "generation_revoked": True},
+            resource_id=jti,
+            details={"method": "directory_session", "scope": "single_session"},
         )
         return 1
 
@@ -1658,10 +1916,8 @@ class AccessControlService:
                     code="role_in_use",
                     details={"role_id": role_id},
                 )
-        self.state.mutate(ROLES_NAMESPACE, role_id, lambda _old: {"__deleted__": True})
-        # RuntimeState has no delete primitive. Marking a tombstone would leak
-        # into reads; instead overwrite with an intentionally invalid record so
-        # _custom_roles() ignores it and revoke it from future lookups.
+        if not self.state.delete(ROLES_NAMESPACE, role_id):
+            raise NotFoundError("Role not found", code="role_not_found")
         self.audit.append(
             actor=actor.id,
             action="access.role.deleted",
@@ -1692,6 +1948,7 @@ class AccessControlService:
             },
             "permissions": len(PERMISSIONS),
             "session_ttl_seconds": self.signer.ttl_seconds,
+            "sessions": {"active": len(self._live_session_rows(now_epoch=int(time.time())))},
         }
 
 
@@ -1709,6 +1966,7 @@ __all__ = [
     "PERMISSION_CODES",
     "Principal",
     "ROLES_NAMESPACE",
+    "SESSIONS_NAMESPACE",
     "RoleBinding",
     "SCOPABLE_PERMISSIONS",
     "USERS_NAMESPACE",

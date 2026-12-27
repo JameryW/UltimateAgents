@@ -956,7 +956,11 @@ class DashboardApp:
                 enterprise = self._get_enterprise_services()
                 if enterprise is not None:
                     enterprise_session = await asyncio.to_thread(
-                        enterprise.access.authenticate, username, password
+                        enterprise.access.authenticate,
+                        username,
+                        password,
+                        user_agent=request.headers.get("user-agent", ""),
+                        client_host=(request.client.host if request.client else ""),
                     )
             except Exception:
                 logger.warning("Enterprise credential check unavailable", exc_info=True)

@@ -108,6 +108,14 @@ def _path_text(request: Request, name: str) -> str:
     return value
 
 
+def _request_bearer(request: Request) -> str | None:
+    header = request.headers.get("authorization", "")
+    if header[:7].lower() != "bearer ":
+        return None
+    token = header[7:].strip()
+    return token or None
+
+
 def _error_response(exc: EnterpriseError) -> JSONResponse:
     return JSONResponse(exc.to_dict(), status_code=exc.status_code, headers=_NO_STORE_HEADERS)
 
@@ -289,6 +297,32 @@ def mount_enterprise_router(
                 ctx.actor,
                 current_password=body.get("current_password"),
                 new_password=body.get("new_password"),
+                user_agent=request.headers.get("user-agent", ""),
+                client_host=(request.client.host if request.client else ""),
+            )
+
+        return await execute(request, handle)
+
+    @router.get("/access/sessions")
+    async def access_list_sessions(request: Request) -> JSONResponse:
+        async def handle(ctx: _Context) -> Any:
+            return await _call(
+                ctx.services.access.list_sessions,
+                ctx.actor,
+                username=request.query_params.get("username") or None,
+                limit=_query_int(request, "limit", 50, 1, 100),
+                current_token=_request_bearer(request),
+            )
+
+        return await execute(request, handle)
+
+    @router.delete("/access/sessions/{session_id}")
+    async def access_revoke_session(request: Request) -> JSONResponse:
+        async def handle(ctx: _Context) -> Any:
+            return await _call(
+                ctx.services.access.revoke_session,
+                ctx.actor,
+                _path_text(request, "session_id"),
             )
 
         return await execute(request, handle)

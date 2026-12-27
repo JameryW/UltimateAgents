@@ -245,6 +245,43 @@ class RuntimeState:
             ).fetchone()
             return VersionedRecord(json.loads(row[0]), row[1]) if row else None
 
+    def delete(
+        self,
+        namespace: str,
+        key: str,
+        *,
+        expected_version: int | None = None,
+    ) -> bool:
+        """Delete one runtime record, optionally guarded by its stored version.
+
+        The namespace/key pair is always exact. SQLite uses an immediate write
+        transaction and PostgreSQL locks the row before checking the expected
+        version, mirroring :meth:`mutate` so a stale caller cannot remove a
+        record that changed concurrently. Deleting a missing key is a no-op and
+        returns ``False``.
+        """
+
+        with self._connect() as conn:
+            p = "%s" if self.url else "?"
+            if not self.url:
+                conn.execute("BEGIN IMMEDIATE")
+            params = (namespace, key)
+            if expected_version is not None:
+                row = conn.execute(
+                    f"SELECT version FROM uc_runtime_records WHERE namespace={p} "
+                    f"AND record_key={p}" + (" FOR UPDATE" if self.url else ""),
+                    params,
+                ).fetchone()
+                if row is None:
+                    return False
+                if int(row[0]) != expected_version:
+                    raise RecordConflictError("Record version changed; reload before deletion")
+            cursor = conn.execute(
+                f"DELETE FROM uc_runtime_records WHERE namespace={p} AND record_key={p}",
+                params,
+            )
+            return cursor.rowcount > 0
+
     def query(
         self,
         namespace: str,

@@ -451,3 +451,139 @@ def test_session_ttl_parser_and_ttl_clamping():
     assert parse_session_ttl("1") == 300
     assert parse_session_ttl("999999999") == 7 * 24 * 60 * 60
     assert parse_session_ttl("900") == 900
+
+
+def test_session_registry_tracks_devices_and_logout_revokes_only_one_session(services):
+    _user(
+        services,
+        "rita",
+        "knowledge_manager",
+        ["atlas"],
+        password="Rev1ew-Strong!Pass",
+    )
+    owner = _owner(services)
+    first = services.access.authenticate(
+        "rita",
+        "Rev1ew-Strong!Pass",
+        user_agent="Firefox on Linux",
+        client_host="203.0.113.10",
+    )
+    second = services.access.authenticate(
+        "rita",
+        "Rev1ew-Strong!Pass",
+        user_agent="Safari on iPhone",
+        client_host="203.0.113.11",
+    )
+    assert first is not None and second is not None
+    token_one, token_two = first["access_token"], second["access_token"]
+    assert first["session_id"] != second["session_id"]
+    assert services.access.verify_session(token_one).username == "rita"
+    assert services.access.verify_session(token_two).username == "rita"
+
+    listing = services.access.list_sessions(owner, current_token=token_one)
+    assert listing["total"] == 2
+    devices = {item["user_agent"] for item in listing["items"]}
+    assert devices == {"Firefox on Linux", "Safari on iPhone"}
+    current = next(item for item in listing["items"] if item["current"])
+    assert current["id"] == first["session_id"]
+    assert current["client_host"] == "203.0.113.10"
+    assert all(
+        item["username"] == "rita" and item["display_name"] == "Rita" for item in listing["items"]
+    )
+    assert services.access.overview(owner)["sessions"]["active"] == 2
+    assert len(services.access.list_sessions(owner, username="rita")["items"]) == 2
+    assert services.access.list_sessions(owner, username="nobody")["total"] == 0
+
+    # Logout removes only the presented session; another browser stays signed in.
+    assert services.access.logout_session(token_one) == 1
+    assert services.access.logout_session(token_one) == 0
+    assert services.access.verify_session(token_one) is None
+    assert services.access.verify_session(token_two).username == "rita"
+    remaining = services.access.list_sessions(owner, current_token=token_two)
+    assert remaining["total"] == 1
+    assert remaining["items"][0]["id"] == second["session_id"]
+    assert remaining["items"][0]["current"] is True
+    assert services.access.overview(owner)["sessions"]["active"] == 1
+    # Generation is unchanged: sibling session survived a single-device logout.
+    stored = services.state.get("enterprise_users", "rita")
+    assert stored["session_version"] == 1
+
+
+def test_session_revocation_permissions_expiry_cleanup_and_device_sanitizing(services):
+    rita, _ = _user(
+        services,
+        "rita",
+        "knowledge_manager",
+        ["atlas"],
+        password="Rev1ew-Strong!Pass",
+    )
+    _user(services, "rita2", "viewer", password="V1ewer-Two!Strong")
+    owner = _owner(services)
+    rita_principal = services.access.authenticate("rita", "Rev1ew-Strong!Pass")["principal"]
+    viewer_principal = services.access.authenticate("rita2", "V1ewer-Two!Strong")["principal"]
+    base = float(int(time.time()))
+    issued = services.access.authenticate(
+        "rita",
+        "Rev1ew-Strong!Pass",
+        now=base,
+        user_agent="Device\x00\x1b\nwith control chars",
+        client_host="198.51.100.7\x00",
+    )
+    token = issued["access_token"]
+    session_id = issued["session_id"]
+    now_inside = base + 60
+    listed = services.access.list_sessions(owner, now=now_inside, current_token=token)
+    item = next(entry for entry in listed["items"] if entry["id"] == session_id)
+    assert item["user_agent"] == "Device with control chars"
+    assert item["client_host"] == "198.51.100.7"
+    assert item["current"] is True
+
+    # Self-revocation needs no admin permission; another non-admin cannot revoke.
+    with pytest.raises(EnterpriseError) as denied:
+        services.access.revoke_session(viewer_principal, session_id, now=now_inside)
+    assert denied.value.code == "forbidden"
+    assert services.access.verify_session(token, now=now_inside).username == "rita"
+    revoked = services.access.revoke_session(rita_principal, session_id, now=now_inside)
+    assert revoked == {"revoked": True, "session_id": session_id, "username": "rita"}
+    assert services.access.verify_session(token, now=now_inside) is None
+    assert services.access.list_sessions(owner, now=now_inside)["total"] >= 1  # rita2 still live
+    assert all(
+        item["id"] != session_id
+        for item in services.access.list_sessions(owner, now=now_inside)["items"]
+    )
+    with pytest.raises(EnterpriseError) as missing:
+        services.access.revoke_session(owner, session_id, now=now_inside)
+    assert missing.value.code == "session_not_found"
+    with pytest.raises(EnterpriseError) as invalid:
+        services.access.revoke_session(owner, "not-a-session")
+    assert invalid.value.code == "session_not_found"
+
+    # Expired records fail verification and are physically cleaned by the listing.
+    after_expiry = base + 3601
+    assert services.access.verify_session(token, now=after_expiry) is None
+    assert session_id not in {
+        item["id"] for item in services.access.list_sessions(owner, now=after_expiry)["items"]
+    }
+    key = services.access._session_key("rita", session_id)
+    assert services.state.get("enterprise_sessions", key) is None
+    stored = services.state.get("enterprise_users", "rita")
+    assert stored["username"] == "rita" and stored["session_version"] == 1
+
+    # An administrator can revoke another account's session; an administrator
+    # whose authority is below the target's cannot.
+    coord_role = services.access.create_role(
+        owner,
+        name="Session coordinator",
+        permissions=["dashboard.read", "access.read", "access.manage"],
+    )
+    _user(services, "coord", coord_role["id"], password="Deleg8te-Strong!Pass")
+    coord_principal = services.access.authenticate("coord", "Deleg8te-Strong!Pass")["principal"]
+    target = services.access.authenticate("rita", "Rev1ew-Strong!Pass")
+    with pytest.raises(EnterpriseError) as out_of_scope:
+        services.access.revoke_session(coord_principal, target["session_id"])
+    assert out_of_scope.value.code == "target_out_of_scope"
+    assert services.access.verify_session(target["access_token"]).username == "rita"
+    result = services.access.revoke_session(owner, target["session_id"])
+    assert result["revoked"] is True
+    assert services.access.verify_session(target["access_token"]) is None
+    assert rita is not None

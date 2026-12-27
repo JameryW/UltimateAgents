@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   enterpriseApi,
   enterpriseErrorMessage,
@@ -10,6 +10,7 @@ import {
   type KnowledgeRevision,
   type KnowledgeSearchResult,
 } from "@/lib/enterpriseApi";
+import { compactDiffLines, diffLines, isDiffGap } from "@/lib/enterpriseDiff";
 
 interface EntryFormState {
   project_id: string;
@@ -124,6 +125,7 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
   const [retrievalLoading, setRetrievalLoading] = useState(false);
   const [retrievalError, setRetrievalError] = useState("");
   const [retrieval, setRetrieval] = useState<KnowledgeSearchResult | null>(null);
+  const detailRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -178,6 +180,40 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
       });
     return () => controller.abort();
   }, [selectedId, nonce]);
+
+  const revisionComparison = useMemo(() => {
+    if (!preview || !detail) return null;
+    const diff = diffLines(preview.content, detail.revision.content);
+    return {
+      ...diff,
+      rows: compactDiffLines(diff.lines, 2),
+      metadataChanged:
+        preview.title !== detail.revision.title
+        || preview.summary !== detail.revision.summary
+        || JSON.stringify(preview.tags) !== JSON.stringify(detail.revision.tags),
+    };
+  }, [preview, detail]);
+
+  const detailFocusKey = preview
+    ? `${detail?.entry.id ?? "entry"}:preview:${preview.version}`
+    : editing
+      ? `edit:${detail?.entry.id ?? "new"}`
+      : detail
+        ? `view:${detail.entry.id}`
+        : "";
+  useEffect(() => {
+    if (!detailFocusKey) return;
+    const node = detailRef.current;
+    if (!node) return;
+    const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const narrow = typeof window.matchMedia === "function" && window.matchMedia("(max-width: 1180px)").matches;
+    if (preview || narrow) {
+      node.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+    }
+    if (editing && !preview) {
+      node.querySelector<HTMLInputElement>("input:not([disabled])")?.focus({ preventScroll: true });
+    }
+  }, [detailFocusKey, editing, preview]);
 
   const refresh = useCallback((clearAction = true, reloadDetail = true) => {
     if (clearAction) setActionError("");
@@ -574,7 +610,7 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
           {nextCursor ? <button type="button" className="ent-more-btn" disabled={loadingMore} onClick={() => void loadMoreEntries()}>{loadingMore ? "加载中…" : "加载更多条目"}</button> : null}
         </section>
 
-        <section className="ent-card ent-kb-detail-card" aria-labelledby="ent-kb-detail-title">
+        <section ref={detailRef} className="ent-card ent-kb-detail-card" aria-labelledby="ent-kb-detail-title">
           {!detail && !editing ? (
             <div className="ent-empty-card ent-empty-detail">
               <span className="ent-empty-icon" aria-hidden="true">▤</span>
@@ -673,6 +709,32 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
 
               {preview ? (
                 <div className="ent-preview-banner"><span>正在只读查看历史修订 <b>v{preview.version}</b>（{REVISION_STATUS_LABELS[preview.status] ?? preview.status}）</span><button type="button" className="ent-btn ent-btn-ghost ent-btn-small" onClick={() => setPreview(null)}>返回当前 v{detail.entry.working_revision}</button></div>
+              ) : null}
+              {preview && revisionComparison ? (
+                <div className="ent-diff" aria-label={`修订差异 v${preview.version} 到 v${detail.revision.version}`}>
+                  <div className="ent-diff-head">
+                    <strong>修订差异</strong>
+                    <code>v{preview.version} → v{detail.revision.version}</code>
+                    <span className="ent-diff-stat"><b className="is-add">+{revisionComparison.added}</b> <b className="is-remove">−{revisionComparison.removed}</b></span>
+                  </div>
+                  {revisionComparison.truncated ? <p className="ent-diff-note">文档过大，已按整块替换显示；下方可查看历史版本全文。</p> : null}
+                  {revisionComparison.metadataChanged && revisionComparison.added === 0 && revisionComparison.removed === 0 ? <p className="ent-diff-note">正文相同，但标题、摘要或标签发生了变化。</p> : null}
+                  {revisionComparison.added === 0 && revisionComparison.removed === 0 && !revisionComparison.metadataChanged ? <p className="ent-diff-note">该修订与当前正文、标题、摘要和标签完全一致。</p> : null}
+                  {revisionComparison.added > 0 || revisionComparison.removed > 0 ? (
+                    <ol className="ent-diff-body" aria-label="行级正文差异（历史版本到当前修订）">
+                      {revisionComparison.rows.map((row, index) => isDiffGap(row) ? (
+                        <li className="ent-diff-gap" key={`gap-${index}`}>⋯ {row.count} 行未变更 ⋯</li>
+                      ) : (
+                        <li className={`ent-diff-line is-${row.kind}`} key={`${row.kind}-${row.oldLine ?? "n"}-${row.newLine ?? "n"}-${index}`}>
+                          <span className="ent-diff-sign" aria-hidden="true">{row.kind === "add" ? "+" : row.kind === "remove" ? "−" : " "}</span>
+                          <span className="ent-diff-no" aria-hidden="true">{row.oldLine ?? ""}</span>
+                          <span className="ent-diff-no" aria-hidden="true">{row.newLine ?? ""}</span>
+                          <code>{row.text || " "}</code>
+                        </li>
+                      ))}
+                    </ol>
+                  ) : null}
+                </div>
               ) : null}
               <article className="ent-document" aria-label="知识正文预览">
                 <div className="ent-document-meta">

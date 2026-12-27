@@ -193,8 +193,30 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
         # The password still works for a fresh login after session revocation.
         again = await _login(client, "viewer1", temp)
         assert again["access_token"] != token
-        # Logout bumps the generation too, so the presented token cannot be
-        # replayed even though it is still cryptographically valid by expiry.
+        sibling = await _login(client, "viewer1", temp)
+        # Active sessions are individually registered and visible to access
+        # readers, never exposing bearer tokens or password material.
+        sessions = await client.get(
+            "/dashboard/api/enterprise/access/sessions?username=viewer1",
+            headers=_auth(owner["access_token"]),
+        )
+        assert sessions.status_code == 200
+        session_items = sessions.json()["items"]
+        assert sessions.json()["total"] == 2
+        assert {item["username"] for item in session_items} == {"viewer1"}
+        assert all(len(item["id"]) == 24 for item in session_items)
+        assert all(item["user_agent"] for item in session_items)
+        assert again["access_token"] not in sessions.text
+        assert sibling["access_token"] not in sessions.text
+        # Directory viewers cannot enumerate other sessions.
+        assert (
+            await client.get(
+                "/dashboard/api/enterprise/access/sessions",
+                headers=_auth(sibling["access_token"]),
+            )
+        ).status_code == 403
+        # Logout revokes only the presented registered session: a sibling
+        # browser remains signed in with the same generation.
         logout = await client.post(
             "/dashboard/api/auth/logout", headers=_auth(again["access_token"])
         )
@@ -202,6 +224,35 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
         assert (
             await client.get("/dashboard/api/enterprise/me", headers=_auth(again["access_token"]))
         ).status_code == 401
+        assert (
+            await client.get("/dashboard/api/enterprise/me", headers=_auth(sibling["access_token"]))
+        ).status_code == 200
+        after_logout = await client.get(
+            "/dashboard/api/enterprise/access/sessions?username=viewer1",
+            headers=_auth(owner["access_token"]),
+        )
+        assert after_logout.json()["total"] == 1
+        sibling_session_id = after_logout.json()["items"][0]["id"]
+        # Administrators can revoke one device without invalidating other
+        # sessions or resetting the account credential.
+        single = await client.delete(
+            f"/dashboard/api/enterprise/access/sessions/{sibling_session_id}",
+            headers=_auth(owner["access_token"]),
+        )
+        assert single.status_code == 200
+        assert single.json() == {
+            "revoked": True,
+            "session_id": sibling_session_id,
+            "username": "viewer1",
+        }
+        assert (
+            await client.get("/dashboard/api/enterprise/me", headers=_auth(sibling["access_token"]))
+        ).status_code == 401
+        missing_session = await client.delete(
+            f"/dashboard/api/enterprise/access/sessions/{sibling_session_id}",
+            headers=_auth(owner["access_token"]),
+        )
+        assert missing_session.status_code == 404
         third = await _login(client, "viewer1", temp)
         assert third["access_token"] != again["access_token"]
 

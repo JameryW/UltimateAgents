@@ -144,6 +144,20 @@ export interface EnterpriseAccessOverview {
   roles: { total: number; built_in: number; custom: number };
   permissions: number;
   session_ttl_seconds: number;
+  sessions?: { active: number };
+}
+
+export interface EnterpriseSession {
+  id: string;
+  username: string;
+  display_name: string;
+  created_at: string;
+  expires_at: number;
+  expires_at_iso: string;
+  user_agent: string;
+  client_host: string;
+  current: boolean;
+  self: boolean;
 }
 
 export interface EnterpriseAuditEvent {
@@ -278,6 +292,8 @@ export interface EnterpriseApi {
   me(signal?: AbortSignal): Promise<EnterpriseMe>;
   accessOverview(signal?: AbortSignal): Promise<EnterpriseAccessOverview>;
   listUsers(params?: { q?: string; status?: string; limit?: number; cursor?: string }, signal?: AbortSignal): Promise<{ items: EnterpriseUser[]; next_cursor: string | null; limit: number }>;
+  listSessions(params?: { username?: string; limit?: number }, signal?: AbortSignal): Promise<{ items: EnterpriseSession[]; total: number; limit: number }>;
+  revokeSession(sessionId: string): Promise<{ revoked: boolean; session_id: string; username: string }>;
   createUser(body: { username: string; display_name?: string; email?: string; password?: string; bindings: Array<{ role_id: string; projects: string[] }> }): Promise<EnterpriseUser>;
   updateUser(username: string, body: { display_name?: string; email?: string; active?: boolean; bindings?: Array<{ role_id: string; projects: string[] }> }): Promise<EnterpriseUser>;
   resetPassword(username: string, password?: string): Promise<EnterpriseUser>;
@@ -315,6 +331,10 @@ export const enterpriseApi: EnterpriseApi = {
   accessOverview: (signal) => requestJson("/access/overview", {}, signal),
   listUsers: (params = {}, signal) =>
     requestJson(`/access/users${queryString(params)}`, {}, signal),
+  listSessions: (params = {}, signal) =>
+    requestJson(`/access/sessions${queryString(params)}`, {}, signal),
+  revokeSession: (sessionId) =>
+    requestJson(`/access/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
   createUser: (body) => requestJson("/access/users", json("POST", body)),
   updateUser: (username, body) =>
     requestJson(`/access/users/${encodeURIComponent(username)}`, json("PATCH", body)),

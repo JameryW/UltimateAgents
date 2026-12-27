@@ -844,6 +844,25 @@
 }
 
 .terminal-app .ent-audit-table { min-width: 760px; }
+.terminal-app .ent-sessions-table { min-width: 980px; }
+
+.terminal-app .ent-session-user { min-width: 130px; }
+
+.terminal-app .ent-device {
+  display: inline-block;
+  max-width: 220px;
+  margin-right: 6px;
+  overflow: hidden;
+  color: var(--eg-muted);
+  font-family: var(--eg-mono);
+  font-size: 10.5px;
+  line-height: 1.55;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.terminal-app .ent-sessions-table .ent-status { vertical-align: middle; }
 
 .terminal-app .ent-table th {
   padding: 9px 11px;
@@ -1009,6 +1028,7 @@
   background:
     radial-gradient(ellipse at 0% 0%, color-mix(in srgb, var(--eg-amber) 15%, transparent), transparent 60%),
     var(--eg-amber-bg);
+  scroll-margin-top: 16px;
 }
 
 .terminal-app .ent-secret > div:first-child { min-width: 240px; flex: 1 1 440px; }
@@ -1033,6 +1053,7 @@
 .terminal-app .ent-editor {
   margin-top: 14px;
   padding: 18px 20px;
+  scroll-margin-top: 16px;
   border: 1px solid color-mix(in srgb, var(--eg-mint) 36%, var(--eg-line));
   border-radius: 16px;
   background:
@@ -1592,6 +1613,98 @@
   font-size: 12px;
 }
 .terminal-app .ent-preview-banner b { color: var(--eg-violet); }
+
+.terminal-app .ent-kb-detail-card { scroll-margin-top: 16px; }
+
+.terminal-app .ent-diff {
+  margin-top: 11px;
+  overflow: hidden;
+  border: 1px solid var(--eg-line);
+  border-radius: 11px;
+  background: var(--eg-field);
+}
+
+.terminal-app .ent-diff-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 11px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--eg-line);
+  background: color-mix(in srgb, var(--eg-card-2) 78%, transparent);
+  color: var(--eg-muted);
+  font-size: 12px;
+}
+
+.terminal-app .ent-diff-head strong { color: var(--eg-ink); font-size: 12.5px; font-weight: 650; }
+.terminal-app .ent-diff-head code { color: var(--eg-violet); font-family: var(--eg-mono); font-size: 10.5px; }
+.terminal-app .ent-diff-stat { margin-left: auto; font-family: var(--eg-mono); font-size: 11px; white-space: nowrap; }
+.terminal-app .ent-diff-stat .is-add { color: var(--eg-mint); }
+.terminal-app .ent-diff-stat .is-remove { color: var(--eg-danger); }
+
+.terminal-app .ent-diff-note {
+  padding: 9px 12px;
+  color: var(--eg-muted);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.terminal-app .ent-diff-body {
+  max-height: 360px;
+  margin: 0;
+  padding: 6px 0;
+  overflow: auto;
+  font-family: var(--eg-mono);
+  font-size: 11.5px;
+  line-height: 1.68;
+  list-style: none;
+}
+
+.terminal-app .ent-diff-line {
+  display: grid;
+  grid-template-columns: 16px 32px 32px minmax(max-content, 1fr);
+  gap: 5px;
+  min-width: max-content;
+  padding: 1px 11px 1px 8px;
+  color: var(--eg-ink);
+  white-space: pre;
+}
+
+.terminal-app .ent-diff-line.is-add {
+  background: color-mix(in srgb, var(--eg-mint) 11%, transparent);
+  box-shadow: inset 2px 0 0 var(--eg-mint);
+}
+
+.terminal-app .ent-diff-line.is-add .ent-diff-sign { color: var(--eg-mint); }
+
+.terminal-app .ent-diff-line.is-remove {
+  background: var(--eg-danger-bg);
+  box-shadow: inset 2px 0 0 var(--eg-danger);
+}
+
+.terminal-app .ent-diff-line.is-remove .ent-diff-sign,
+.terminal-app .ent-diff-line.is-remove code { color: var(--eg-danger); }
+
+.terminal-app .ent-diff-line code {
+  color: var(--eg-ink);
+  font-family: var(--eg-mono);
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre;
+}
+
+.terminal-app .ent-diff-sign { font-weight: 700; text-align: center; }
+.terminal-app .ent-diff-no { color: var(--eg-dim); font-size: 10px; text-align: right; user-select: none; }
+
+.terminal-app .ent-diff-gap {
+  padding: 4px 12px;
+  border-top: 1px dashed var(--eg-line);
+  border-bottom: 1px dashed var(--eg-line);
+  background: color-mix(in srgb, var(--eg-card-2) 55%, transparent);
+  color: var(--eg-dim);
+  font-size: 10.5px;
+  text-align: center;
+}
 
 .terminal-app .ent-document {
   margin-top: 13px;

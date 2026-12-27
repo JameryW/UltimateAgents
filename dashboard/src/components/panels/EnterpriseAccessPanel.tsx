@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   enterpriseApi,
   enterpriseErrorMessage,
@@ -6,6 +6,7 @@ import {
   type EnterpriseAuditPage,
   type EnterpriseMe,
   type EnterpriseRole,
+  type EnterpriseSession,
   type EnterpriseUser,
   type PermissionDefinition,
 } from "@/lib/enterpriseApi";
@@ -16,6 +17,7 @@ interface AccessSnapshot {
   permissions: PermissionDefinition[];
   users: EnterpriseUser[];
   userCursor: string | null;
+  sessions: EnterpriseSession[];
   audit: EnterpriseAuditPage;
 }
 
@@ -127,7 +129,11 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyUser, setBusyUser] = useState("");
+  const [busySession, setBusySession] = useState("");
   const [deleteRoleId, setDeleteRoleId] = useState<string | null>(null);
+  const userEditorRef = useRef<HTMLFormElement>(null);
+  const roleEditorRef = useRef<HTMLFormElement>(null);
+  const secretRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -140,17 +146,19 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
       Promise<EnterpriseAccessOverview>,
       Promise<{ items: EnterpriseRole[]; permissions: PermissionDefinition[] }>,
       Promise<{ items: EnterpriseUser[]; next_cursor: string | null; limit: number }>,
+      Promise<{ items: EnterpriseSession[]; total: number; limit: number }>,
       Promise<EnterpriseAuditPage | null>,
     ] = [
       enterpriseApi.accessOverview(controller.signal),
       enterpriseApi.listRoles(controller.signal),
       enterpriseApi.listUsers(userQuery, controller.signal),
+      enterpriseApi.listSessions({ limit: 100 }, controller.signal),
       canAudit
         ? enterpriseApi.listAudit({ limit: 30, outcome: auditOutcome || undefined }, controller.signal)
         : Promise.resolve(null),
     ];
     Promise.all(requests)
-      .then(([overview, roles, users, audit]) => {
+      .then(([overview, roles, users, sessions, audit]) => {
         if (controller.signal.aborted) return;
         setSnapshot({
           overview,
@@ -158,6 +166,7 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
           permissions: roles.permissions,
           users: users.items,
           userCursor: users.next_cursor,
+          sessions: sessions.items,
           audit: audit ?? { items: [], next_cursor: null, scanned: 0, truncated_scan: false },
         });
         setError("");
@@ -179,6 +188,32 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
     setLoading(true);
     setNonce((value) => value + 1);
   }, []);
+
+  const userDraftKey = userDraft ? `${userDraft.mode}:${userDraft.username}` : "";
+  useEffect(() => {
+    if (!userDraftKey) return;
+    const editor = userEditorRef.current;
+    if (!editor) return;
+    const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    editor.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
+    editor.querySelector<HTMLInputElement>("input:not([disabled])")?.focus({ preventScroll: true });
+  }, [userDraftKey]);
+
+  const roleDraftKey = roleDraft ? `${roleDraft.mode}:${roleDraft.id ?? "new"}` : "";
+  useEffect(() => {
+    if (!roleDraftKey) return;
+    const editor = roleEditorRef.current;
+    if (!editor) return;
+    const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    editor.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
+    editor.querySelector<HTMLInputElement>("input:not([disabled])")?.focus({ preventScroll: true });
+  }, [roleDraftKey]);
+
+  useEffect(() => {
+    if (!secret) return;
+    secretRef.current?.scrollIntoView({ behavior: "auto", block: "nearest" });
+    secretRef.current?.focus({ preventScroll: true });
+  }, [secret]);
 
   const roleMap = useMemo(() => {
     const map = new Map<string, EnterpriseRole>();
@@ -336,6 +371,21 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
     }
   };
 
+  const revokeSingleSession = async (session: EnterpriseSession) => {
+    setBusySession(session.id);
+    setActionError("");
+    try {
+      await enterpriseApi.revokeSession(session.id);
+      const self = session.username === principal.username;
+      setNotice(self ? "已撤销你的另一个设备会话，当前会话保持登录" : `已撤销 @${session.username} 的一个设备会话`);
+      refresh(false);
+    } catch (reason) {
+      setActionError(enterpriseErrorMessage(reason));
+    } finally {
+      setBusySession("");
+    }
+  };
+
   const openCreateRole = () => {
     setUserDraft(null);
     setFormError("");
@@ -413,7 +463,7 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
     );
   }
 
-  const { overview, roles, permissions: permissionCatalog, users, audit } = snapshot;
+  const { overview, roles, permissions: permissionCatalog, users, sessions, audit } = snapshot;
   const ttlMinutes = Math.round(overview.session_ttl_seconds / 60);
 
   return (
@@ -422,7 +472,7 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
       {actionError ? <div className="ent-banner ent-banner-error" role="alert">{actionError}</div> : null}
       {notice ? <div className="ent-banner ent-banner-ok" role="status">{notice}</div> : null}
       {secret ? (
-        <div className="ent-secret" role="status">
+        <div className="ent-secret" role="status" tabIndex={-1} ref={secretRef}>
           <div>
             <strong>{secret.title}</strong>
             <p>仅为 <b>@{secret.username}</b> 显示这一次，关闭后无法再次查看；请通过安全渠道交付，并要求用户登录后自行修改。</p>
@@ -439,11 +489,11 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
         <div className="ent-stat ent-stat-mint"><span>活跃目录用户</span><strong>{overview.users.active}<small> / {overview.users.total}</small></strong><em>{overview.users.disabled} 个已停用</em></div>
         <div className="ent-stat ent-stat-blue"><span>角色目录</span><strong>{overview.roles.total}</strong><em>{overview.roles.built_in} 内置 · {overview.roles.custom} 自定义</em></div>
         <div className="ent-stat ent-stat-violet"><span>细粒度权限</span><strong>{overview.permissions}</strong><em>默认拒绝 · 项目作用域</em></div>
-        <div className="ent-stat ent-stat-amber"><span>会话有效期</span><strong>{ttlMinutes}<small> 分钟</small></strong><em>代数绑定 · 可即时撤销</em></div>
+        <div className="ent-stat ent-stat-amber"><span>会话有效期</span><strong>{ttlMinutes}<small> 分钟</small></strong><em>{overview.sessions?.active ?? sessions.length} 个活跃会话 · 支持单设备撤销</em></div>
       </div>
 
       {userDraft ? (
-        <form className="ent-editor" onSubmit={(event) => void submitUser(event)} aria-label={userDraft.mode === "create" ? "创建目录用户" : `编辑用户 ${userDraft.username}`}>
+        <form ref={userEditorRef} className="ent-editor" onSubmit={(event) => void submitUser(event)} onKeyDown={(event) => { if (event.key === "Escape") setUserDraft(null); }} aria-label={userDraft.mode === "create" ? "创建目录用户" : `编辑用户 ${userDraft.username}`}>
           <div className="ent-editor-head">
             <div><span className="ent-editor-kicker">{userDraft.mode === "create" ? "NEW DIRECTORY USER" : "EDIT DIRECTORY USER"}</span><h3>{userDraft.mode === "create" ? "新建目录用户" : `编辑 @${userDraft.username}`}</h3></div>
             <button type="button" className="ent-icon-btn" onClick={() => setUserDraft(null)} aria-label="关闭用户编辑">×</button>
@@ -495,7 +545,7 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
       ) : null}
 
       {roleDraft ? (
-        <form className="ent-editor" onSubmit={(event) => void submitRole(event)} aria-label={roleDraft.mode === "create" ? "创建自定义角色" : "编辑自定义角色"}>
+        <form ref={roleEditorRef} className="ent-editor" onSubmit={(event) => void submitRole(event)} onKeyDown={(event) => { if (event.key === "Escape") setRoleDraft(null); }} aria-label={roleDraft.mode === "create" ? "创建自定义角色" : "编辑自定义角色"}>
           <div className="ent-editor-head">
             <div><span className="ent-editor-kicker">{roleDraft.mode === "create" ? "NEW CUSTOM ROLE" : "EDIT CUSTOM ROLE"}</span><h3>{roleDraft.mode === "create" ? "创建自定义角色" : `编辑角色 ${roleDraft.name}`}</h3></div>
             <button type="button" className="ent-icon-btn" onClick={() => setRoleDraft(null)} aria-label="关闭角色编辑">×</button>
@@ -566,6 +616,34 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
           </table>
         </div>
         {snapshot.userCursor ? <button type="button" className="ent-more-btn" disabled={busyUser === "__more__"} onClick={() => void loadMoreUsers()}>{busyUser === "__more__" ? "加载中…" : "加载更多用户"}</button> : null}
+      </section>
+
+      <section className="ent-card" aria-labelledby="ent-sessions-title">
+        <div className="ent-card-head">
+          <div><span className="ent-card-kicker">ACTIVE SESSIONS · 设备会话</span><h3 id="ent-sessions-title">已注册的目录用户会话 <small>{sessions.length}</small></h3></div>
+          <button type="button" className="ent-btn ent-btn-ghost ent-btn-small" onClick={() => refresh()} disabled={loading}>{loading ? "刷新中…" : "刷新会话"}</button>
+        </div>
+        <p className="ent-field-hint">每个目录登录都会注册独立会话；退出只撤销当前设备。管理员可撤销单个设备，无需重置密码或影响其他会话。环境 owner 的会话由既有 ucs1 / ugw1 机制管理，不在此表。</p>
+        <div className="ent-table-wrap">
+          <table className="ent-table ent-sessions-table">
+            <thead><tr><th>用户</th><th>设备 / User-Agent</th><th>来源 IP</th><th>签发时间</th><th>到期时间</th><th>操作</th></tr></thead>
+            <tbody>
+              {sessions.length === 0 ? <tr><td colSpan={6} className="ent-empty-cell">当前没有活跃的目录用户会话。</td></tr> : sessions.map((session) => {
+                const canRevoke = (canManage || session.self) && !session.current;
+                return (
+                  <tr key={session.id}>
+                    <td><div className="ent-user-cell ent-session-user"><div><strong>{session.display_name} {session.self ? <em>你</em> : null}</strong><small>@{session.username} · {session.id.slice(0, 8)}…</small></div></div></td>
+                    <td><span className="ent-device" title={session.user_agent || "未知设备"}>{session.user_agent || "未知设备"}</span>{session.current ? <span className="ent-status is-ok">当前浏览器</span> : null}</td>
+                    <td><code className="ent-inline-code">{session.client_host || "未知"}</code></td>
+                    <td><span className="ent-time">{formatTime(session.created_at)}</span></td>
+                    <td><span className="ent-time">{formatTime(session.expires_at_iso)}</span></td>
+                    <td>{session.current ? <span className="ent-muted">使用退出登录撤销</span> : canRevoke ? <button type="button" className="ent-link-btn ent-danger-link" disabled={busySession === session.id} onClick={() => void revokeSingleSession(session)}>{busySession === session.id ? "撤销中…" : canManage ? "撤销此会话" : "撤销我的其他设备"}</button> : <span className="ent-muted">无权限</span>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section className="ent-card" aria-labelledby="ent-roles-title">
