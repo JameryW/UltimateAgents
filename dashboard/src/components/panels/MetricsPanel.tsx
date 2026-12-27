@@ -7,6 +7,8 @@ import { Sparkline } from "@/components/charts/Sparkline";
 import { MetricsTrendChart } from "@/components/charts/MetricsTrendChart";
 import type { MetricsSnapshot, TaskMetrics, WorkerMetrics, EventMetrics, SystemMetrics, MetricsSample } from "@/types/dashboard";
 
+/* eslint-disable react-refresh/only-export-components -- exported CSV builder is unit-tested */
+
 const TREND_RANGES = [
   { label: "1h", minutes: 60 },
   { label: "6h", minutes: 360 },
@@ -92,7 +94,7 @@ function SystemOverview({ s, trend }: { s: SystemMetrics; trend: MetricsSample[]
         value={Math.round(s.cluster_utilization_pct)}
         unit="%"
         className={pctClass(s.cluster_utilization_pct)}
-        sparkline={<Sparkline data={trend.map((t) => t.cluster_utilization * 100)} color="#f59e0b" />}
+        sparkline={<Sparkline data={trend.map((t) => t.cluster_utilization)} color="#f59e0b" />}
       />
     </div>
   );
@@ -155,7 +157,7 @@ function WorkerPerformance({ w, trend }: { w: WorkerMetrics; trend: MetricsSampl
         value={Math.round(w.cluster_load_pct)}
         unit="%"
         className={pctClass(w.cluster_load_pct)}
-        sparkline={<Sparkline data={trend.map((t) => t.cluster_utilization * 100)} color="#f59e0b" />}
+        sparkline={<Sparkline data={trend.map((t) => t.cluster_utilization)} color="#f59e0b" />}
       />
 
       {toolEntries.length > 0 && (
@@ -227,7 +229,7 @@ function EventFlow({ e, trend }: { e: EventMetrics; trend: MetricsSample[] }) {
 
 // ── CSV Export ─────────────────────────────────────────────
 
-function exportMetricsCsv(metrics: MetricsSnapshot) {
+export function buildMetricsCsv(metrics: MetricsSnapshot, trend: MetricsSample[] = metrics.trend): string {
   const BOM = "﻿";
   const rows: string[] = [];
 
@@ -257,12 +259,16 @@ function exportMetricsCsv(metrics: MetricsSnapshot) {
   // Section 2: Trend time series
   rows.push("");
   rows.push("Timestamp,Events/min,Avg Duration (ms),Error Rate,Cluster Utilization");
-  for (const sample of metrics.trend) {
+  for (const sample of trend) {
     const ts = new Date(sample.timestamp * 1000).toISOString();
     rows.push(`${ts},${sample.events_per_minute},${sample.avg_duration_ms},${sample.error_rate},${sample.cluster_utilization}`);
   }
 
-  const csv = BOM + rows.join("\n");
+  return BOM + rows.join("\n");
+}
+
+function exportMetricsCsv(metrics: MetricsSnapshot, trend: MetricsSample[]) {
+  const csv = buildMetricsCsv(metrics, trend);
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -284,10 +290,6 @@ export const MetricsPanel = memo(function MetricsPanel({ metrics, stale }: Metri
   // ponytail: track whether the extended-trend REST fetch failed, so the UI
   // can tell the user the 6h/24h view is actually showing the SSE 1h fallback
   // instead of silently labeling 1h of data as "24h".
-
-  const handleExport = useCallback(() => {
-    if (metrics) exportMetricsCsv(metrics);
-  }, [metrics]);
 
   // ponytail: F72 — depend on the null→non-null transition only. `metrics`
   // is a fresh object on every stream snapshot, so depending on it re-fetched
@@ -332,6 +334,13 @@ export const MetricsPanel = memo(function MetricsPanel({ metrics, stale }: Metri
   // the extended fetch failed.
   const showingFallback =
     trendRange > 60 && matchingExtendedResult?.trend === null && matchingExtendedResult.failed;
+  const handleExport = useCallback(() => {
+    if (!metrics) return;
+    // Export what the selected view is actually showing: the extended REST
+    // series when loaded, otherwise the SSE 1h series.
+    const selectedTrend = trendRange <= 60 ? metrics.trend : (effectiveTrend ?? metrics.trend);
+    exportMetricsCsv(metrics, selectedTrend);
+  }, [effectiveTrend, metrics, trendRange]);
 
   if (!metrics) {
     return (

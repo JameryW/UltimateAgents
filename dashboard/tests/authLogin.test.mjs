@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  AuthTimeoutError,
+  authLoginErrorMessage,
+  authStatusErrorMessage,
+  fetchGatewayCapability,
   fetchAuthStatus,
+  gatewayRefreshDelayMs,
+  isAuthTimeoutError,
   loginWithCredentials,
   parseAuthStatus,
+  parseGatewayCapabilityResponse,
   parseLoginResponse,
+  revokeSession,
+  sessionExpiryMs,
 } from "../src/lib/authLogin.ts";
 
 const SESSION_PAYLOAD = {
@@ -15,6 +24,8 @@ const SESSION_PAYLOAD = {
   expires_in: 43200,
   expires_at: 1_800_000_000,
   gateway_access_token: "gateway-bearer",
+  gateway_expires_in: 900,
+  gateway_expires_at: 1_800_000_900,
 };
 
 function mockFetch(handler) {
@@ -55,6 +66,8 @@ test("login response parser maps the signed session and gateway capability", () 
   assert.equal(outcome.ok, true);
   assert.equal(outcome.session.accessToken, "ucs1.header.signature");
   assert.equal(outcome.session.gatewayAccessToken, "gateway-bearer");
+  assert.equal(outcome.session.gatewayExpiresIn, 900);
+  assert.equal(outcome.session.gatewayExpiresAt, 1_800_000_900);
   assert.equal(outcome.session.expiresIn, 43200);
   assert.equal(outcome.session.expiresAt, 1_800_000_000);
   assert.equal(outcome.session.username, "operator");
@@ -75,6 +88,79 @@ test("login response parser maps the signed session and gateway capability", () 
     assert.equal(parsed.ok, false);
     assert.equal(parsed.code, "malformed_response");
   }
+});
+
+test("gateway capability parser and refresh deadline are strict and bounded", async () => {
+  const parsed = parseGatewayCapabilityResponse({
+    gateway_access_token: "ugw1.payload.signature",
+    expires_in: 900,
+    expires_at: 1_800_000_900,
+  });
+  assert.equal(parsed?.token, "ugw1.payload.signature");
+  assert.equal(parsed?.expiresAtMs, 1_800_000_900_000);
+  assert.equal(parseGatewayCapabilityResponse({ gateway_access_token: "", expires_in: 900 }), null);
+  assert.equal(parseGatewayCapabilityResponse({ gateway_access_token: "ugw1.x.y", expires_in: 0 }), null);
+  assert.equal(parseGatewayCapabilityResponse(null), null);
+
+  const now = 1_000_000_000_000;
+  assert.equal(gatewayRefreshDelayMs(now + 300_000, now), 240_000);
+  assert.equal(gatewayRefreshDelayMs(now + 30_000, now), 1_000);
+  assert.equal(gatewayRefreshDelayMs(now - 1, now), null);
+  assert.equal(gatewayRefreshDelayMs(null, now), null);
+
+  const calls = [];
+  const refreshed = await fetchGatewayCapability(
+    async (url, init) => {
+      calls.push({ url, init });
+      return jsonResponse({
+        gateway_access_token: "ugw1.fresh.signature",
+        expires_in: 900,
+        expires_at: 1_800_000_900,
+      });
+    },
+    "ucs1.session.signature",
+  );
+  assert.equal(refreshed?.token, "ugw1.fresh.signature");
+  assert.equal(calls[0].url, "/dashboard/api/auth/gateway-token");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.headers.Authorization, "Bearer ucs1.session.signature");
+  assert.equal(calls[0].init.body, undefined);
+  assert.equal(await fetchGatewayCapability(async () => jsonResponse({}, 401), "session"), null);
+  assert.equal(await fetchGatewayCapability(async () => jsonResponse({}), ""), null);
+});
+
+test("explicit logout asks the API to revoke only the signed session and gateway capability", async () => {
+  const calls = [];
+  await revokeSession(
+    async (url, init) => {
+      calls.push({ url, init });
+      return jsonResponse({ revoked: 2 });
+    },
+    "ucs1.session.signature",
+    "ugw1.capability.signature",
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "/dashboard/api/auth/logout");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.headers.Authorization, "Bearer ucs1.session.signature");
+  assert.equal(calls[0].init.cache, "no-store");
+  assert.equal(calls[0].init.keepalive, true);
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    gateway_access_token: "ugw1.capability.signature",
+  });
+
+  await revokeSession(
+    async (url, init) => {
+      calls.push({ url, init });
+      return jsonResponse({});
+    },
+    "ucs1.session.signature",
+    "legacy-static",
+  );
+  assert.deepEqual(JSON.parse(calls[1].init.body), {});
+  await revokeSession(async () => { throw new TypeError("offline"); }, "ucs1.session", null);
+  await revokeSession(async () => jsonResponse({}), "", "ugw1.unused.signature");
+  assert.equal(calls.length, 2, "offline logout is best-effort and empty sessions skip the API");
 });
 
 test("login failures map to stable, non-enumerating operator messages", () => {
@@ -238,4 +324,63 @@ test("split credential storage keeps REST and gateway capabilities apart", async
     if (previous) Object.defineProperty(globalThis, "localStorage", previous);
     else delete globalThis.localStorage;
   }
+});
+
+test("status and login requests settle at the deadline even when fetch ignores AbortSignal", async () => {
+  const signals = [];
+  const hangingFetch = (_url, init = {}) => {
+    signals.push(init.signal);
+    return new Promise(() => {});
+  };
+
+  await assert.rejects(
+    fetchAuthStatus(hangingFetch, "stored-session", undefined, 20),
+    (error) => error instanceof AuthTimeoutError
+      && error.name === "AuthTimeoutError"
+      && error.code === "timeout"
+      && error.operation === "status",
+  );
+
+  const started = Date.now();
+  const login = await loginWithCredentials(hangingFetch, "operator", "pw", undefined, 25);
+  assert.deepEqual(login, {
+    ok: false,
+    code: "timeout",
+    network: true,
+    message: "登录服务响应超时，请稍后重试",
+  });
+  assert.ok(Date.now() - started < 1000, "login must not wait on the hung fetch");
+  assert.equal(signals.length, 2);
+  assert.equal(signals.every((signal) => signal.aborted === true), true);
+});
+
+test("stalled response bodies also time out and error copy stays operator-safe", async () => {
+  const stalledBodyFetch = async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return new Promise(() => {});
+    },
+  });
+  await assert.rejects(
+    fetchAuthStatus(stalledBodyFetch, null, undefined, 20),
+    (error) => isAuthTimeoutError(error) && error.operation === "status",
+  );
+
+  const statusTimeout = new AuthTimeoutError("status", 20);
+  const loginTimeout = new AuthTimeoutError("login", 20);
+  assert.equal(isAuthTimeoutError(statusTimeout), true);
+  assert.equal(isAuthTimeoutError(new Error("other")), false);
+  assert.match(authStatusErrorMessage(statusTimeout), /超时.*重试/);
+  assert.match(authLoginErrorMessage(loginTimeout), /超时/);
+  assert.match(authStatusErrorMessage(new Error("auth status HTTP 500")), /无法确认登录状态/);
+  assert.doesNotMatch(authStatusErrorMessage(new Error("secret stack detail")), /secret|HTTP 500/);
+});
+
+test("session expiry normalizes backend seconds, millisecond deadlines and expires_in fallback", () => {
+  assert.equal(sessionExpiryMs({ expiresAt: 1_800_000_000, expiresIn: 43_200 }), 1_800_000_000_000);
+  assert.equal(sessionExpiryMs({ expiresAt: 1_800_000_000_000, expiresIn: 1 }), 1_800_000_000_000);
+  assert.equal(sessionExpiryMs({ expiresAt: null, expiresIn: 60 }, 5_000), 65_000);
+  assert.equal(sessionExpiryMs({ expiresAt: null, expiresIn: 0 }, 5_000), null);
+  assert.equal(sessionExpiryMs({ expiresAt: Number.NaN, expiresIn: Number.POSITIVE_INFINITY }, 5_000), null);
 });

@@ -13,26 +13,25 @@ import { confirmAction } from "@/components/ui/confirm-dialog";
 import { initMermaid } from "@/lib/mermaid";
 import type { GrpcTaskActionResult } from "@/hooks/useGrpcWeb";
 import type { TaskEvent, HealthData, TaskSummary } from "@/types/dashboard";
+import { shouldToastTaskEvent, taskEventContentKey } from "@/lib/taskSnapshots";
 
 // The operations dashboard renders Mermaid task graphs. Initialize the lazy
 // renderer when the dashboard chunk loads (the product home never needs it).
 initMermaid();
 
-function eventKey(ev: TaskEvent): string {
-  const dataHash = ev.type === "sync_required" ? "" : JSON.stringify(ev.data).slice(0, 80);
-  return `${ev.task_id}:${ev.subtask_id ?? ""}:${ev.type}:${dataHash}`;
-}
-
 function App() {
   const auth = useAuth();
   const { theme, setTheme, toggleTheme } = useTheme();
   const dashboard = useDashboard();
+  const resetDashboard = dashboard.reset;
+  const [grpcHealthComponents, setGrpcHealthComponents] = useState<{ name: string; status: string; details?: string }[]>([]);
 
   // Dedup: content key + 2s window for gRPC-Web events
   const seenContentKeys = useRef(new Map<string, number>());
   const needsSyncCountRef = useRef(0);
+  const lastSessionRef = useRef<string | null>(null);
   const dedupedHandleTaskEvent = (ev: TaskEvent) => {
-    const key = eventKey(ev);
+    const key = taskEventContentKey(ev);
     const now = Date.now();
     const lastSeen = seenContentKeys.current.get(key);
     if (lastSeen !== undefined && now - lastSeen < 1000) return;
@@ -43,6 +42,9 @@ function App() {
       }
     }
     dashboard.handleTaskEvent(ev);
+    // Initial snapshot replays historical events to reconcile state; only a
+    // genuinely recent live event should produce a toast.
+    if (!shouldToastTaskEvent(ev)) return;
     // ponytail: proactive toasts for key async events
     switch (ev.type) {
       case "task_completed":
@@ -68,6 +70,9 @@ function App() {
   const visibleTaskId = selectedTaskId ?? dashboard.tasks.tasks[0]?.id ?? null;
 
   // ── gRPC-Web hooks ─────────────────────────────────────────
+  // Directory-user RBAC sessions are REST-only and never hold a Gateway
+  // capability, so do not start Gateway transports on their behalf.
+  const gatewayEnabled = auth.isAuthenticated && auth.gatewayCapable;
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { connectionState: grpcState, grpcExhausted, submitTask: grpcSubmitTask, healthCheck, connect: grpcConnect, disconnect: _grpcDisconnect, listTasks, pauseTask: grpcPauseTask, resumeTask: grpcResumeTask, cancelTask: grpcCancelTask } = useGrpcWeb({
@@ -77,7 +82,7 @@ function App() {
       needsSyncCountRef.current += 1;
       dashboard.setNeedsSync(true);
     },
-    enabled: auth.isAuthenticated || auth.connectionError,
+    enabled: gatewayEnabled,
   });
 
   const {
@@ -101,11 +106,11 @@ function App() {
       setLastUpdate(ev.timestamp);
     },
     mergeGrpcTasks: dashboard.mergeGrpcTasks,
-    enabled: auth.isAuthenticated || auth.connectionError,
+    enabled: gatewayEnabled,
   });
 
   useEffect(() => {
-    if (!visibleTaskId) return;
+    if (!visibleTaskId || !gatewayEnabled) return;
     let cancelled = false;
     listEvents(visibleTaskId, 500).then(({ events }) => {
       if (cancelled) return;
@@ -157,7 +162,7 @@ function App() {
       });
     });
     return () => { cancelled = true; };
-  }, [dashGrpcState, listEvents, visibleTaskId]);
+  }, [dashGrpcState, gatewayEnabled, listEvents, visibleTaskId]);
 
   const interactionLog = useMemo(() => {
     if (!visibleTaskId) return dashboard.interactionLog;
@@ -173,6 +178,12 @@ function App() {
   /** Refresh every dashboard surface through the live Gateway before reporting status. */
   const fetchDashboardInitial = dashboard.fetchInitial;
   const refreshDashboard = useCallback(async () => {
+    if (!gatewayEnabled) {
+      // Directory-user RBAC sessions are REST-only and never start gRPC-Web
+      // transports; their governed surfaces fetch through enterpriseApi.
+      setLastUpdate(new Date().toISOString());
+      return;
+    }
     const errors = await fetchDashboardInitial({
       fetchWorkers: listWorkers,
       fetchScheduler: getSchedulerStatus,
@@ -183,20 +194,40 @@ function App() {
       throw new Error(`refresh failed: ${Object.keys(errors).join(", ")}`);
     }
     setLastUpdate(new Date().toISOString());
-  }, [fetchDashboardInitial, getSchedulerStatus, listEvents, listTasks, listWorkers]);
+  }, [fetchDashboardInitial, gatewayEnabled, getSchedulerStatus, listEvents, listTasks, listWorkers]);
 
   const [loading, setLoading] = useState(true);
 
-  // The operations surface can still render its disconnected state while the
-  // Gateway is starting or temporarily unavailable.  `useAuth` reports that
-  // condition separately from an actual authentication failure, so do not
-  // leave the whole Dashboard behind a full-screen connection error.
-  const authReady = auth.isAuthenticated || auth.connectionError;
   const hasFetchedRef = useRef(false);
+
+  // A logout or a new login starts from an empty operator view. Without this,
+  // hooks stay mounted behind the login screen and the next session skips
+  // fetchInitial because hasFetchedRef was still true, leaking the previous
+  // operator's tasks/history into the new session.
+  const sessionKey = auth.isAuthenticated ? (auth.token ?? "open-gateway") : null;
+  useEffect(() => {
+    if (lastSessionRef.current === sessionKey) return;
+    lastSessionRef.current = sessionKey;
+    hasFetchedRef.current = false;
+    needsSyncCountRef.current = 0;
+    seenContentKeys.current.clear();
+    setLoading(true);
+    setLastUpdate(undefined);
+    setSelectedTaskId(null);
+    setHistoricalTaskEvents({});
+    setHistoricalTaskErrors({});
+    setGrpcHealthComponents([]);
+    resetDashboard();
+  }, [sessionKey, resetDashboard]);
+
+  const authReady = auth.isAuthenticated;
   useEffect(() => {
     if (auth.isChecking || !authReady || hasFetchedRef.current) return;
     hasFetchedRef.current = true;
-    dashboard.fetchInitial({
+    // Directory users never hold a Gateway capability: leaving every gRPC
+    // fetcher absent keeps their session strictly on the RBAC-governed REST
+    // surface. Owner/static sessions keep the historical gRPC-first flow.
+    dashboard.fetchInitial(gatewayEnabled ? {
       fetchWorkers: listWorkers,
       fetchScheduler: getSchedulerStatus,
       fetchEvents: listEvents,
@@ -207,12 +238,12 @@ function App() {
       // listTasks never ran, and the Tasks panel stayed "Unavailable" on
       // healthy boots.
       fetchTasks: listTasks,
-    }).then((errors) => {
+    } : {}).then((errors) => {
       setLoading(false);
       if (Object.keys(errors).length > 0) showToast(`Some panels failed to load`, "error");
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- dashboard object changes every render (hook returns new object literal); its methods (fetchInitial) are stable useCallbacks
-  }, [auth.isChecking, authReady, grpcState, listWorkers, getSchedulerStatus, listEvents, listTasks]);
+  }, [auth.isChecking, authReady, gatewayEnabled, grpcState, listWorkers, getSchedulerStatus, listEvents, listTasks]);
 
   useEffect(() => {
     if (grpcState === "connected") {
@@ -243,7 +274,6 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- dashboard object changes every render; needsSync and mergeGrpcTasks (accessed via property) are already in deps
   }, [dashboard.needsSync, grpcState, listTasks, dashboard.mergeGrpcTasks]);
 
-  const [grpcHealthComponents, setGrpcHealthComponents] = useState<{ name: string; status: string; details?: string }[]>([]);
   useEffect(() => {
     if (grpcState !== "connected") {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- conditional reset on disconnect; no cascading render (state is already empty)
@@ -300,16 +330,18 @@ function App() {
       showToast(`Pause failed: ${result.error}`, "error");
       return result;
     }
-    const previousStatus = dashboard.tasks.tasks.find((t) => t.id === taskId)?.status ?? "in_progress";
-    dashboard.optimisticStatusUpdate(taskId, "paused");
+    const cached = dashboard.tasks.tasks.find((t) => t.id === taskId);
+    const previous = { status: cached?.status ?? "in_progress", updated_at: cached?.updated_at ?? "" };
+    const mutation = dashboard.optimisticStatusUpdate(taskId, "paused");
+    const rollback = () => dashboard.rollbackOptimisticStatusUpdate(taskId, mutation, previous);
     try {
       const r = await grpcPauseTask(taskId);
       if (r.success) showToast("Task paused", "success");
       // Revert the optimistic pause on server rejection (wrong state, etc.).
-      else { dashboard.optimisticStatusUpdate(taskId, previousStatus); showToast(`Pause failed: ${r.error ?? "unknown"}`, "error"); }
+      else { rollback(); showToast(`Pause failed: ${r.error ?? "unknown"}`, "error"); }
       return r;
     } catch (e) {
-      dashboard.optimisticStatusUpdate(taskId, previousStatus);
+      rollback();
       const result = { success: false, taskId, status: "error", error: String(e) };
       showToast(`Pause failed: ${result.error}`, "error");
       return result;
@@ -321,16 +353,18 @@ function App() {
       showToast(`Resume failed: ${result.error}`, "error");
       return result;
     }
-    const previousStatus = dashboard.tasks.tasks.find((t) => t.id === taskId)?.status ?? "paused";
-    dashboard.optimisticStatusUpdate(taskId, "in_progress");
+    const cached = dashboard.tasks.tasks.find((t) => t.id === taskId);
+    const previous = { status: cached?.status ?? "paused", updated_at: cached?.updated_at ?? "" };
+    const mutation = dashboard.optimisticStatusUpdate(taskId, "in_progress");
+    const rollback = () => dashboard.rollbackOptimisticStatusUpdate(taskId, mutation, previous);
     try {
       const r = await grpcResumeTask(taskId);
       if (r.success) showToast("Task resumed", "success");
       // Revert optimistic resume on server rejection — back to prior status.
-      else { dashboard.optimisticStatusUpdate(taskId, previousStatus); showToast(`Resume failed: ${r.error ?? "unknown"}`, "error"); }
+      else { rollback(); showToast(`Resume failed: ${r.error ?? "unknown"}`, "error"); }
       return r;
     } catch (e) {
-      dashboard.optimisticStatusUpdate(taskId, previousStatus);
+      rollback();
       const result = { success: false, taskId, status: "error", error: String(e) };
       showToast(`Resume failed: ${result.error}`, "error");
       return result;
@@ -342,8 +376,10 @@ function App() {
       showToast(`Cancel failed: ${result.error}`, "error");
       return result;
     }
-    const previousStatus = dashboard.tasks.tasks.find((t) => t.id === taskId)?.status ?? "in_progress";
-    dashboard.optimisticStatusUpdate(taskId, "cancelled");
+    const cached = dashboard.tasks.tasks.find((t) => t.id === taskId);
+    const previous = { status: cached?.status ?? "in_progress", updated_at: cached?.updated_at ?? "" };
+    const mutation = dashboard.optimisticStatusUpdate(taskId, "cancelled");
+    const rollback = () => dashboard.rollbackOptimisticStatusUpdate(taskId, mutation, previous);
     try {
       const r = await grpcCancelTask(taskId);
       if (r.success) {
@@ -352,10 +388,10 @@ function App() {
         showToast("Task cancelled", "success");
       }
       // Revert optimistic cancel on server rejection — back to prior status.
-      else { dashboard.optimisticStatusUpdate(taskId, previousStatus); showToast(`Cancel failed: ${r.error ?? "unknown"}`, "error"); }
+      else { rollback(); showToast(`Cancel failed: ${r.error ?? "unknown"}`, "error"); }
       return r;
     } catch (e) {
-      dashboard.optimisticStatusUpdate(taskId, previousStatus);
+      rollback();
       const result = { success: false, taskId, status: "error", error: String(e) };
       showToast(`Cancel failed: ${result.error}`, "error");
       return result;
@@ -385,9 +421,16 @@ function App() {
     );
   }
 
-  if (!auth.isAuthenticated && !auth.connectionError) {
+  if (!auth.isAuthenticated) {
     return (
-      <LoginScreen onLogin={auth.login} loginError={auth.loginError} theme={theme} onSetTheme={setTheme} />
+      <LoginScreen
+        onLogin={auth.login}
+        loginError={auth.loginError}
+        statusError={auth.statusError}
+        onRetryStatus={auth.retryStatus}
+        theme={theme}
+        onSetTheme={setTheme}
+      />
     );
   }
 
@@ -430,7 +473,7 @@ function App() {
         metrics={dashboard.metrics}
         interactionLog={interactionLog}
         selectedTask={selectedTask}
-        selectedTaskId={visibleTaskId}
+        selectedTaskId={selectedTaskId}
         taskHistoryLoading={visibleTaskId !== null && !(visibleTaskId in historicalTaskEvents) && !(visibleTaskId in historicalTaskErrors)}
         taskHistoryError={visibleTaskId ? historicalTaskErrors[visibleTaskId] : undefined}
         onSelectTask={setSelectedTaskId}

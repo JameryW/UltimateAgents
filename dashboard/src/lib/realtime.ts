@@ -38,6 +38,7 @@ export interface DecisionOverview {
   loadSeconds: number | null;
   warmupSeconds: number | null;
   error: string | null;
+  loadError: string | null;
 }
 
 export interface RealtimeOverview {
@@ -112,6 +113,89 @@ export interface PresetPrompt {
   prompt: string;
   expectation: string;
   tone: "mint" | "blue" | "amber" | "violet" | "rose";
+}
+
+export const STATUS_REQUEST_TIMEOUT_MS = 7_000;
+export const DECISION_REQUEST_TIMEOUT_MS = 125_000;
+
+export class RequestTimeoutError extends Error {
+  constructor() {
+    super("请求超时，请重试");
+    this.name = "RequestTimeoutError";
+  }
+}
+
+/**
+ * Fetch with a client-side deadline while still honouring a caller's signal.
+ * The internal controller distinguishes our timeout from an intentional abort
+ * (unmount, replaced upload, or a newer request).
+ */
+export async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init: RequestInit = {},
+  timeoutMs = DECISION_REQUEST_TIMEOUT_MS,
+  fetcher: typeof fetch = fetch,
+): Promise<Response> {
+  const controller = new AbortController();
+  const external = init.signal;
+  let timedOut = false;
+  const forwardAbort = () => controller.abort();
+  if (external) {
+    if (external.aborted) controller.abort();
+    else external.addEventListener("abort", forwardAbort, { once: true });
+  }
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await fetcher(input, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (timedOut) throw new RequestTimeoutError();
+    throw error;
+  } finally {
+    globalThis.clearTimeout(timer);
+    external?.removeEventListener("abort", forwardAbort);
+  }
+}
+
+/** Monotonic token gate for async selections (uploads, restores, requests). */
+export class LatestTaskGate {
+  private current = 0;
+
+  begin(): number {
+    this.current += 1;
+    return this.current;
+  }
+
+  invalidate(): void {
+    this.current += 1;
+  }
+
+  isCurrent(token: number): boolean {
+    return token === this.current;
+  }
+}
+
+export interface AutoRunDemoState {
+  alreadyRan: boolean;
+  imageIsBundledDemo: boolean;
+  decisionOnline: boolean;
+  hasDecision: boolean;
+  pending: boolean;
+  hasError: boolean;
+}
+
+/** First-visit auto-run is valid only for the bundled synthetic demo frame. */
+export function shouldAutoRunDemo(state: AutoRunDemoState): boolean {
+  return (
+    !state.alreadyRan
+    && state.imageIsBundledDemo
+    && state.decisionOnline
+    && !state.hasDecision
+    && !state.pending
+    && !state.hasError
+  );
 }
 
 export const PRESET_PROMPTS: readonly PresetPrompt[] = [
@@ -205,7 +289,11 @@ export function gatewayStatusText(gateway: GatewayOverview): string {
 
 export function decisionStatusText(decision: DecisionOverview): string {
   if (!decision.reachable) return decision.error ? `离线 · ${decision.error}` : "离线";
-  if (!decision.loaded) return "服务在线 · 模型未加载";
+  if (!decision.loaded) {
+    return decision.loadError
+      ? `服务在线 · 模型加载失败 · ${decision.loadError}`
+      : "服务在线 · 模型未加载";
+  }
   return `${decision.model || "decision model"} · 就绪`;
 }
 
@@ -309,6 +397,7 @@ export function parseRealtimeOverview(value: unknown): RealtimeOverview {
       loadSeconds: num(decisionRaw.load_seconds),
       warmupSeconds: num(decisionRaw.warmup_seconds),
       error: str(decisionRaw.error) || null,
+      loadError: str(decisionRaw.load_error) || null,
     },
   };
 }
@@ -364,34 +453,139 @@ function bbox4(value: unknown): [number, number, number, number] | null {
   return [x1, y1, x2, y2];
 }
 
+const ALLOWED_COMMANDS = new Set(["computer.move", "computer.click", "computer.label"]);
+const ACTIONABLE_INTENTS = new Set(["new_instruction", "correction"]);
+const ALLOWED_INTENTS = new Set([
+  "new_instruction",
+  "correction",
+  "pause",
+  "stop",
+  "background",
+]);
+const LABEL_FALLBACK_REASONS = new Set([
+  "low_grounding_confidence",
+  "intent_not_actionable",
+  "low_intent_confidence",
+  "not_a_click_instruction",
+  "no_grounding",
+]);
+
+function requiredText(value: unknown, field: string): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(`决策响应缺少有效的 ${field}`);
+  }
+  return value;
+}
+
+function normalizedNumber(value: unknown, field: string): number {
+  const parsed = num(value);
+  if (parsed === null || parsed < 0 || parsed > 1) {
+    throw new Error(`决策响应缺少有效的 ${field}`);
+  }
+  return parsed;
+}
+
 function parseTarget(value: unknown): DecisionTarget | null {
+  if (value === null) return null;
   const target = record(value);
-  if (!target) return null;
+  if (!target) throw new Error("决策响应 target 无效");
   const bbox = bbox4(target.bbox);
   const point = point2(target.point);
   const confidence = num(target.confidence);
-  if (!bbox || !point || confidence === null) return null;
+  if (!bbox || !point || confidence === null || confidence < 0 || confidence > 1) {
+    throw new Error("决策响应 target 无效");
+  }
+  if (point[0] < 0 || point[0] > 1 || point[1] < 0 || point[1] > 1) {
+    throw new Error("决策响应 target 坐标无效");
+  }
   return { bbox, point, confidence };
 }
 
 function parsePixel(value: unknown): { x: number; y: number } | null {
+  if (value === null) return null;
   const pixel = record(value);
-  if (!pixel) return null;
+  if (!pixel) throw new Error("决策响应 pixel 无效");
   const x = num(pixel.x);
   const y = num(pixel.y);
-  return x === null || y === null ? null : { x: Math.round(x), y: Math.round(y) };
+  if (
+    x === null
+    || y === null
+    || !Number.isInteger(x)
+    || !Number.isInteger(y)
+    || x < 0
+    || y < 0
+  ) {
+    throw new Error("决策响应 pixel 无效");
+  }
+  return { x, y };
 }
 
 function parseImageInfo(value: unknown): DecisionImageInfo | null {
+  if (value === null) return null;
   const image = record(value);
-  if (!image) return null;
+  if (!image) throw new Error("决策响应 image 无效");
+  const source = requiredText(image.source, "image.source");
   const original = point2(image.original_size);
   const model = point2(image.model_size);
+  if (
+    !original
+    || !model
+    || [...original, ...model].some((dimension) => !Number.isInteger(dimension) || dimension <= 0)
+  ) {
+    throw new Error("决策响应 image 无效");
+  }
   return {
-    source: str(image.source),
-    originalSize: original ? [Math.round(original[0]), Math.round(original[1])] : null,
-    modelSize: model ? [Math.round(model[0]), Math.round(model[1])] : null,
+    source,
+    originalSize: [original[0], original[1]],
+    modelSize: [model[0], model[1]],
   };
+}
+
+function parseCommands(value: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error("决策响应没有可用命令");
+  }
+  return value.map((rawCommand) => {
+    const command = record(rawCommand);
+    const kind = command?.type;
+    if (!command || typeof kind !== "string" || !ALLOWED_COMMANDS.has(kind)) {
+      throw new Error("决策响应没有可用命令");
+    }
+    if (kind === "computer.move") {
+      for (const axis of ["x", "y"] as const) {
+        const coordinates = record(command[axis]);
+        const absolute = num(coordinates?.absolute);
+        const relative = num(coordinates?.relative);
+        if (!coordinates || (absolute === null && relative === null)) {
+          throw new Error("决策响应 move 坐标无效");
+        }
+        if (absolute !== null && absolute < 0) {
+          throw new Error("决策响应 move 坐标无效");
+        }
+      }
+    } else if (kind === "computer.click") {
+      if (command.button !== "left") throw new Error("决策响应 click 按钮无效");
+    } else if (typeof command.text !== "string" || !command.text.trim()) {
+      throw new Error("决策响应 label 文本无效");
+    }
+    return command;
+  });
+}
+
+function parseFallbackReason(value: unknown): string | null {
+  if (value === null) return null;
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("决策响应 fallback_reason 无效");
+  }
+  return value;
+}
+
+function parseTargetQuery(value: unknown): string | null {
+  if (value === null) return null;
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("决策响应 target_query 无效");
+  }
+  return value;
 }
 
 export function parseDecision(value: unknown): RealtimeDecision {
@@ -401,34 +595,113 @@ export function parseDecision(value: unknown): RealtimeDecision {
   if (actionRaw !== "click" && actionRaw !== "label") {
     throw new Error("决策响应缺少有效的 action");
   }
-  const commands = Array.isArray(root.commands)
-    ? (root.commands as unknown[]).flatMap((command) => {
-        const parsed = record(command);
-        return parsed && typeof parsed.type === "string" ? [parsed] : [];
-      })
-    : [];
-  if (commands.length === 0) throw new Error("决策响应没有可用命令");
-  const confidence = num(root.confidence) ?? 0;
-  const usage = record(root.usage);
-  const modelSizeTarget = parseImageInfo(root.image);
-  const fallbackReason = str(root.fallback_reason) || null;
+  const commands = parseCommands(root.commands);
+  const decisionId = requiredText(root.decision_id, "decision_id");
+  const model = requiredText(root.model, "model");
+  const intent = requiredText(root.intent, "intent");
+  if (!ALLOWED_INTENTS.has(intent)) throw new Error("决策响应 intent 无效");
+  const confidence = normalizedNumber(root.confidence, "confidence");
+  const intentConfidence = normalizedNumber(root.intent_confidence, "intent_confidence");
+  const intentThreshold = normalizedNumber(root.intent_threshold, "intent_threshold");
+  const minClickConfidence = normalizedNumber(root.min_click_confidence, "min_click_confidence");
+  const targetQuery = parseTargetQuery(root.target_query);
+  const fallbackReason = parseFallbackReason(root.fallback_reason);
+  const latencyMs = num(root.latency_ms);
+  if (latencyMs === null || latencyMs < 0) {
+    throw new Error("决策响应 latency_ms 无效");
+  }
+  const target = parseTarget(root.target);
+  const pixel = parsePixel(root.pixel);
+  const image = parseImageInfo(root.image);
+  const usage = root.usage === null || root.usage === undefined ? null : record(root.usage);
+  const inputTokensValue = num(usage?.input_tokens);
+  const inputTokens = inputTokensValue !== null
+    && Number.isInteger(inputTokensValue)
+    && inputTokensValue >= 0
+    ? inputTokensValue
+    : null;
+
+  if (actionRaw === "click") {
+    if (!ACTIONABLE_INTENTS.has(intent)) throw new Error("决策响应 click 意图不可执行");
+    if (intentConfidence < intentThreshold) throw new Error("决策响应 click 意图置信度不足");
+    if (targetQuery === null) throw new Error("决策响应 click 缺少 target_query");
+    if (target === null) throw new Error("决策响应 click 缺少 target");
+    if (target.confidence < minClickConfidence) throw new Error("决策响应 click 定位置信度不足");
+    if (fallbackReason !== null) throw new Error("决策响应 click 不应带有 fallback_reason");
+    if (pixel === null) throw new Error("决策响应 click 缺少 pixel");
+    if (
+      commands.length !== 2
+      || commands[0]?.type !== "computer.move"
+      || commands[1]?.type !== "computer.click"
+    ) {
+      throw new Error("决策响应 click 命令链不一致");
+    }
+    const move = commands[0]!;
+    const x = record(move.x);
+    const y = record(move.y);
+    if (num(x?.absolute) !== pixel.x || num(y?.absolute) !== pixel.y) {
+      throw new Error("决策响应 click 坐标与命令不一致");
+    }
+  } else {
+    if (pixel !== null) throw new Error("决策响应 label 不应产生 pixel");
+    if (
+      commands.length !== 1
+      || commands[0]?.type !== "computer.label"
+      || fallbackReason === null
+      || !LABEL_FALLBACK_REASONS.has(fallbackReason)
+    ) {
+      throw new Error("决策响应 label 命令链或降级原因不一致");
+    }
+    if (fallbackReason === "not_a_click_instruction") {
+      if (targetQuery !== null || target !== null) {
+        throw new Error("决策响应非点击指令不应带有定位目标");
+      }
+    } else {
+      if (targetQuery === null) throw new Error("决策响应 click 降级缺少 target_query");
+      if (fallbackReason === "no_grounding") {
+        if (target !== null) throw new Error("决策响应 no_grounding 不应带有 target");
+      } else {
+        if (target === null) throw new Error("决策响应 click 降级缺少 target 元数据");
+        if (
+          fallbackReason === "low_grounding_confidence"
+          && target.confidence > minClickConfidence
+        ) {
+          throw new Error("决策响应低定位置信度与 target 不一致");
+        }
+      }
+      if (fallbackReason === "intent_not_actionable" && ACTIONABLE_INTENTS.has(intent)) {
+        throw new Error("决策响应不可执行意图与 label 降级不一致");
+      }
+      if (fallbackReason === "low_intent_confidence") {
+        if (!ACTIONABLE_INTENTS.has(intent) || intentConfidence > intentThreshold) {
+          throw new Error("决策响应低意图置信度与 label 降级不一致");
+        }
+      } else if (
+        (fallbackReason === "low_grounding_confidence" || fallbackReason === "no_grounding")
+        && (!ACTIONABLE_INTENTS.has(intent) || intentConfidence < intentThreshold)
+      ) {
+        throw new Error("决策响应意图置信度与 label 降级不一致");
+      }
+    }
+  }
+
   return {
-    decisionId: str(root.decision_id) || "—",
-    model: str(root.model, "decision model"),
+    decisionId,
+    model,
     action: actionRaw,
-    intent: str(root.intent, "unknown"),
+    intent,
     confidence,
-    intentConfidence: num(root.intent_confidence) ?? confidence,
-    intentThreshold: num(root.intent_threshold) ?? 0.15,
-    targetQuery: str(root.target_query) || null,
-    target: parseTarget(root.target),
-    pixel: parsePixel(root.pixel),
-    minClickConfidence: num(root.min_click_confidence) ?? 0.25,
+    intentConfidence,
+    intentThreshold,
+    targetQuery,
+    target,
+    pixel,
+    minClickConfidence,
     fallbackReason,
     commands,
-    latencyMs: num(root.latency_ms),
-    image: modelSizeTarget,
-    inputTokens: int(usage?.input_tokens, 0) || null,
+    latencyMs,
+    image,
+    inputTokens,
   };
 }
 

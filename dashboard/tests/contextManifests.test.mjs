@@ -232,7 +232,7 @@ test("the rendered trail preserves the backend's newest-first order", async () =
   // while the scan is still resolving entries, which logs "Request is
   // outdated" noise and made the run look flaky.
   const vite = await createServer({
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false },
     appType: "custom",
     optimizeDeps: { noDiscovery: true },
   });
@@ -274,7 +274,7 @@ test("an empty trail says nothing was recorded, not an error", async () => {
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const vite = await createServer({
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false },
     appType: "custom",
     optimizeDeps: { noDiscovery: true },
   });
@@ -295,7 +295,7 @@ test("the subtask id is a scope selector only when one is offered", async () => 
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const vite = await createServer({
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false },
     appType: "custom",
     optimizeDeps: { noDiscovery: true },
   });
@@ -328,7 +328,7 @@ test("a scoped empty trail names its scope, not the whole task", async () => {
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const vite = await createServer({
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false },
     appType: "custom",
     optimizeDeps: { noDiscovery: true },
   });

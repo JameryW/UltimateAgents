@@ -268,7 +268,8 @@ test("requesting sends the agent identity and the optional context", async () =>
         ttlMinutes: 5,
       });
       assert.equal(result.ok, true);
-      assert.equal(result.data.tool, "scale_workers");
+      assert.equal(result.data.approval.tool, "scale_workers");
+      assert.equal(result.data.created, false);
     },
   );
   assert.equal(calls.length, 1);

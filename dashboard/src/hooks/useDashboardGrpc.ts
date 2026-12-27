@@ -43,9 +43,15 @@ import type {
   MetricsSnapshot as MetricsSnapshotType,
 } from "@/types/dashboard";
 import { getSharedTransport, grpcTasksToDashboard, unaryWithTimeout } from "@/hooks/useGrpcWeb";
-import { normalizeTaskSnapshot } from "@/lib/taskSnapshots";
+import { normalizeTaskSnapshot, taskEventReplayKey } from "@/lib/taskSnapshots";
 import { eventTimestampToISO } from "@/lib/grpcTimestamp";
 import { getStoredToken } from "@/hooks/useAuth";
+import { normaliseRestDashboardEvent } from "@/lib/dashboardEvents";
+import {
+  dashboardStreamUrl,
+  fetchDashboardStreamTicket,
+  planDashboardReconnect,
+} from "@/lib/dashboardTransport";
 
 // ── gRPC-Web -> Dashboard type converters ────────────────────
 
@@ -284,12 +290,6 @@ interface UseDashboardGrpcOptions {
   enabled?: boolean;
 }
 
-/** Exponential backoff intervals (ms) for reconnection. */
-const RETRY_INTERVALS = [1000, 2000, 4000, 8000, 16000, 30000, 60000];
-const MAX_RETRY_INTERVAL = 60000;
-/** After this many consecutive failures, fall back to SSE. */
-const SSE_FALLBACK_THRESHOLD = 5;
-
 export function useDashboardGrpc(opts: UseDashboardGrpcOptions) {
   const [connectionState, setConnectionState] =
     useState<DashboardConnectionState>("disconnected");
@@ -305,10 +305,18 @@ export function useDashboardGrpc(opts: UseDashboardGrpcOptions) {
   optsRef.current = opts;
   const connectRef = useRef<(resetRetries?: boolean) => void>(() => {});
   const sseRef = useRef<EventSource | null>(null);
-  const usingSseRef = useRef(false);
+  const sseTicketAbortRef = useRef<AbortController | null>(null);
   const connectSseRef = useRef<() => void>(() => {});
 
   const getTransport = useCallback(() => getSharedTransport(), []);
+  // A successful unary DashboardService call proves the same Gateway is
+  // reachable. Avoid showing "connecting" for up to 30s while a quiet
+  // WatchDashboard stream flushes its first snapshot.
+  const markDashboardReachable = useCallback(() => {
+    setConnectionState((current) =>
+      current === "connecting" || current === "reconnecting" ? "connected" : current,
+    );
+  }, []);
 
   const clearRetryTimer = useCallback(() => {
     if (retryTimerRef.current !== null) {
@@ -319,132 +327,127 @@ export function useDashboardGrpc(opts: UseDashboardGrpcOptions) {
 
   const scheduleReconnect = useCallback((fromSse = false) => {
     clearRetryTimer();
-    const delay = RETRY_INTERVALS[retryCountRef.current] ?? MAX_RETRY_INTERVAL;
-    retryCountRef.current += 1;
-    if (fromSse) {
-      sseFailureCountRef.current += 1;
-    } else {
-      grpcFailureCountRef.current += 1;
-    }
-    if (import.meta.env.DEV) console.log(`[Dashboard gRPC] Reconnecting in ${delay}ms (attempt ${retryCountRef.current})`);
+    const plan = planDashboardReconnect({
+      retryCount: retryCountRef.current,
+      grpcFailures: grpcFailureCountRef.current,
+      sseFailures: sseFailureCountRef.current,
+    }, fromSse ? "sse" : "grpc");
+    retryCountRef.current = plan.state.retryCount;
+    grpcFailureCountRef.current = plan.state.grpcFailures;
+    sseFailureCountRef.current = plan.state.sseFailures;
+    if (import.meta.env.DEV) console.log(`[Dashboard gRPC] Reconnecting to ${plan.target} in ${plan.delayMs}ms (attempt ${plan.state.retryCount})`);
     setConnectionState("reconnecting");
-
-    // Periodically retry gRPC after SSE fails so a recovered gateway is not
-    // permanently trapped on SSE fallback.
-    if (fromSse && sseFailureCountRef.current >= 2) {
-      grpcFailureCountRef.current = 0;
-      sseFailureCountRef.current = 0;
-      retryTimerRef.current = setTimeout(() => {
-        if (optsRef.current.enabled) {
-          connectRef.current(false);
-        }
-      }, delay);
-      return;
+    if (plan.target === "sse" && import.meta.env.DEV) {
+      console.log("[Dashboard] gRPC failed repeatedly, falling back to SSE");
     }
-
-    // Fallback to SSE after too many gRPC failures
-    if (grpcFailureCountRef.current >= SSE_FALLBACK_THRESHOLD && !usingSseRef.current) {
-      if (import.meta.env.DEV) console.log("[Dashboard] gRPC failed repeatedly, falling back to SSE");
-      // ponytail: use `delay` (the same exponential backoff as the gRPC path),
-      // not a fixed 1000ms. SSE failing too (e.g. gRPC-only deploy with no
-      // /dashboard/api/stream) would otherwise retry every 1s forever —
-      // retryCount keeps climbing so delay grows up to MAX_RETRY_INTERVAL.
-      retryTimerRef.current = setTimeout(() => {
-        if (optsRef.current.enabled) {
-          connectSseRef.current();
-        }
-      }, delay);
-      return;
-    }
-
     retryTimerRef.current = setTimeout(() => {
-      if (optsRef.current.enabled) {
+      if (!optsRef.current.enabled) return;
+      if (plan.target === "sse") {
+        connectSseRef.current();
+      } else {
         connectRef.current(false);
       }
-    }, delay);
+    }, plan.delayMs);
   }, [clearRetryTimer]);
 
   // ── SSE fallback ──────────────────────────────────────────
 
   const connectSse = useCallback(() => {
     sseRef.current?.close();
-    usingSseRef.current = true;
-
-    // ponytail: F69 — EventSource can't set headers, so the token goes in the
-    // query param. Without it the SSE fallback 401s and reconnect-loops forever
-    // on non-localhost deployments where DASHBOARD_PASSWORD is enforced.
-    const sseToken = getStoredToken();
-    const sse = new EventSource(
-      `/dashboard/api/stream${sseToken ? `?token=${encodeURIComponent(sseToken)}` : ""}`,
-    );
-    sseRef.current = sse;
+    sseRef.current = null;
+    sseTicketAbortRef.current?.abort();
     setConnectionState("connecting");
-    sse.onopen = () => {
-      if (sseRef.current !== sse) return;
-      sseFailureCountRef.current = 0;
-      setConnectionState("connected");
-    };
-
-    sse.addEventListener("task_event", (e) => {
+    const ticketAbort = new AbortController();
+    sseTicketAbortRef.current = ticketAbort;
+    void (async () => {
+      // EventSource cannot attach an Authorization header. Exchange the
+      // stored session for a short-lived single-use ticket instead of putting
+      // the long-lived bearer in the URL / proxy access logs.
+      let ticket: string;
       try {
-        const data = JSON.parse(e.data);
-        retryCountRef.current = 0;
-        sseFailureCountRef.current = 0;
-        const taskEvent: TaskEvent = {
-          timestamp: eventTimestampToISO(data.timestamp ?? new Date().toISOString()),
-          type: data.type ?? "",
-          task_id: data.task_id ?? "",
-          subtask_id: data.subtask_id ?? undefined,
-          data: data.data ?? {},
-          _sseId: e.lastEventId || undefined,
-        };
-        optsRef.current.onTaskEvent?.(taskEvent);
-      } catch (e) { console.warn("[Dashboard SSE] task_event parse error:", e); }
-    });
+        ticket = await fetchDashboardStreamTicket(fetch, getStoredToken(), ticketAbort.signal);
+      } catch (err) {
+        if (ticketAbort.signal.aborted) return;
+        if (import.meta.env.DEV) console.warn("[Dashboard SSE] ticket request failed:", err);
+        setConnectionState("error");
+        scheduleReconnect(true);
+        return;
+      }
+      if (ticketAbort.signal.aborted) return;
+      const sse = new EventSource(dashboardStreamUrl(ticket));
+      sseRef.current = sse;
+      sse.onopen = () => {
+        if (sseRef.current !== sse) return;
+        // An open is not a recovery: keep the SSE failure counter so repeated
+        // open→error cycles still re-probe gRPC. A gRPC header resets it.
+        setConnectionState("connected");
+      };
 
-    sse.addEventListener("update", (e) => {
-      try {
-        const snapshot = JSON.parse(e.data);
-        retryCountRef.current = 0;
-        sseFailureCountRef.current = 0;
-        const converted: {
-          health?: HealthData;
-          workers?: WorkersData;
-          scheduler?: SchedulerData;
-          events?: DashboardEvent[];
-          metrics?: MetricsSnapshotType;
-          alert_events?: AlertEvent[];
-          alert_resolved?: string[];
-        } = {};
-        if (snapshot.health?.available) converted.health = snapshot.health;
-        if (snapshot.workers?.available) converted.workers = snapshot.workers;
-        if (snapshot.scheduler?.available) converted.scheduler = snapshot.scheduler;
-        if (snapshot.metrics) converted.metrics = snapshot.metrics;
-        // ponytail: F71 — the backend attaches alert_events/alert_resolved to
-        // every full snapshot and handleSnapshot consumes them, but the SSE
-        // converter dropped both — activeAlerts stayed empty and server
-        // alerts never reached the AlertBar.
-        if (snapshot.alert_events) converted.alert_events = snapshot.alert_events as AlertEvent[];
-        if (snapshot.alert_resolved) converted.alert_resolved = snapshot.alert_resolved as string[];
-        if (snapshot.tasks) {
-          // Merge task list from SSE snapshot
-          if (optsRef.current.mergeGrpcTasks) {
-            optsRef.current.mergeGrpcTasks(normalizeTaskSnapshot(snapshot.tasks));
+      sse.addEventListener("task_event", (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          retryCountRef.current = 0;
+          const taskEvent: TaskEvent = {
+            timestamp: eventTimestampToISO(data.timestamp ?? new Date().toISOString()),
+            type: data.type ?? "",
+            task_id: data.task_id ?? "",
+            subtask_id: data.subtask_id ?? undefined,
+            data: data.data ?? {},
+            _sseId: e.lastEventId || undefined,
+          };
+          optsRef.current.onTaskEvent?.(taskEvent);
+        } catch (e) { console.warn("[Dashboard SSE] task_event parse error:", e); }
+      });
+
+      sse.addEventListener("update", (e) => {
+        try {
+          const snapshot = JSON.parse(e.data);
+          retryCountRef.current = 0;
+          const converted: {
+            health?: HealthData;
+            workers?: WorkersData;
+            scheduler?: SchedulerData;
+            events?: DashboardEvent[];
+            metrics?: MetricsSnapshotType;
+            alert_events?: AlertEvent[];
+            alert_resolved?: string[];
+          } = {};
+          if (snapshot.health?.available) converted.health = snapshot.health;
+          if (snapshot.workers?.available) converted.workers = snapshot.workers;
+          if (snapshot.scheduler?.available) converted.scheduler = snapshot.scheduler;
+          if (snapshot.metrics) converted.metrics = snapshot.metrics;
+          // ponytail: F71 — the backend attaches alert_events/alert_resolved to
+          // every full snapshot and handleSnapshot consumes them, but the SSE
+          // converter dropped both — activeAlerts stayed empty and server
+          // alerts never reached the AlertBar.
+          if (snapshot.alert_events) converted.alert_events = snapshot.alert_events as AlertEvent[];
+          if (snapshot.alert_resolved) converted.alert_resolved = snapshot.alert_resolved as string[];
+          // A reconnecting snapshot is also the reconciliation point for events
+          // missed while the stream was down.
+          if (Array.isArray(snapshot.events)) {
+            converted.events = snapshot.events
+              .map(normaliseRestDashboardEvent)
+              .filter((event: DashboardEvent | null): event is DashboardEvent => event !== null);
           }
-        }
-        optsRef.current.onSnapshot?.(converted);
-      } catch (e) { console.warn("[Dashboard SSE] snapshot parse error:", e); }
-    });
+          if (snapshot.tasks) {
+            // Merge task list from SSE snapshot
+            if (optsRef.current.mergeGrpcTasks) {
+              optsRef.current.mergeGrpcTasks(normalizeTaskSnapshot(snapshot.tasks));
+            }
+          }
+          optsRef.current.onSnapshot?.(converted);
+        } catch (e) { console.warn("[Dashboard SSE] snapshot parse error:", e); }
+      });
 
-    sse.onerror = () => {
-      if (sseRef.current !== sse) return;
-      if (import.meta.env.DEV) console.log("[Dashboard SSE] Connection lost, reconnecting...");
-      setConnectionState("error");
-      sse.close();
-      sseRef.current = null;
-      usingSseRef.current = false;
-      scheduleReconnect(true);
-    };
+      sse.onerror = () => {
+        if (sseRef.current !== sse) return;
+        if (import.meta.env.DEV) console.log("[Dashboard SSE] Connection lost, reconnecting...");
+        setConnectionState("error");
+        sse.close();
+        sseRef.current = null;
+        scheduleReconnect(true);
+      };
+    })();
   }, [scheduleReconnect]);
 
   // eslint-disable-next-line react-hooks/refs -- stable-callback ref-mirror: synchronous to avoid one-frame race in reconnect timers
@@ -463,6 +466,8 @@ export function useDashboardGrpc(opts: UseDashboardGrpcOptions) {
 
   const connect = useCallback((resetRetries = true) => {
     abortRef.current?.abort();
+    sseTicketAbortRef.current?.abort();
+    sseTicketAbortRef.current = null;
     clearRetryTimer();
     if (resetRetries) {
       retryCountRef.current = 0;
@@ -471,7 +476,6 @@ export function useDashboardGrpc(opts: UseDashboardGrpcOptions) {
     }
     sseRef.current?.close();
     sseRef.current = null;
-    usingSseRef.current = false;
 
     const ac = new AbortController();
     abortRef.current = ac;
@@ -537,7 +541,7 @@ export function useDashboardGrpc(opts: UseDashboardGrpcOptions) {
           // this hook has already emitted (see replaySeenRef).
           const seen = replaySeenRef.current;
           const emitOnce = (taskEvent: TaskEvent) => {
-            const key = `${taskEvent.type}:${taskEvent.task_id}:${taskEvent.subtask_id ?? ""}:${taskEvent.timestamp}`;
+            const key = taskEventReplayKey(taskEvent);
             if (seen.has(key)) return;
             seen.set(key, true);
             if (seen.size > 500) {
@@ -578,9 +582,10 @@ export function useDashboardGrpc(opts: UseDashboardGrpcOptions) {
   const disconnect = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    sseTicketAbortRef.current?.abort();
+    sseTicketAbortRef.current = null;
     sseRef.current?.close();
     sseRef.current = null;
-    usingSseRef.current = false;
     clearRetryTimer();
     retryCountRef.current = 0;
     grpcFailureCountRef.current = 0;
@@ -595,16 +600,18 @@ export function useDashboardGrpc(opts: UseDashboardGrpcOptions) {
     const client = createClient(DashboardService, transport);
     const req = create(ListWorkersRequestSchema, {});
     const resp = await unaryWithTimeout((signal) => client.listWorkers(req, { signal }), "listWorkers");
+    markDashboardReachable();
     return grpcWorkersToDashboard(resp);
-  }, [getTransport]);
+  }, [getTransport, markDashboardReachable]);
 
   const getSchedulerStatus = useCallback(async (): Promise<SchedulerData> => {
     const transport = getTransport();
     const client = createClient(DashboardService, transport);
     const req = create(GetSchedulerStatusRequestSchema, {});
     const resp = await unaryWithTimeout((signal) => client.getSchedulerStatus(req, { signal }), "getSchedulerStatus");
+    markDashboardReachable();
     return grpcSchedulerToDashboard(resp);
-  }, [getTransport]);
+  }, [getTransport, markDashboardReachable]);
 
   const triggerSchedulerJob = useCallback(async (jobId: string): Promise<{ success: boolean; error?: string }> => {
     const transport = getTransport();
@@ -648,12 +655,13 @@ export function useDashboardGrpc(opts: UseDashboardGrpcOptions) {
       offset: 0,
     });
     const resp = await unaryWithTimeout((signal) => client.listEvents(req, { signal }), "listEvents");
+    markDashboardReachable();
     return {
       available: resp.available,
       events: resp.events.map(grpcEventProtoToDashboardEvent),
       total: resp.total,
     };
-  }, [getTransport]);
+  }, [getTransport, markDashboardReachable]);
 
   // ── Lifecycle ─────────────────────────────────────────────
 

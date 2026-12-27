@@ -8,8 +8,10 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from ultimate_agents.dashboard import app as dashboard_app
 from ultimate_agents.dashboard.app import DashboardApp
 from ultimate_agents.dashboard.login_auth import (
+    DEFAULT_GATEWAY_CAPABILITY_TTL_SECONDS,
     DEFAULT_SESSION_TTL_SECONDS,
     DEFAULT_USERNAME,
     MAX_SESSION_TTL_SECONDS,
@@ -30,6 +32,8 @@ def _clean_login_env(monkeypatch, tmp_path):
         "DASHBOARD_PASSWORD",
         "DASHBOARD_SESSION_TTL_SECONDS",
         "DASHBOARD_SESSION_SECRET",
+        "DASHBOARD_GATEWAY_TOKEN_TTL_SECONDS",
+        "UC_AUTH_REVOCATION_DIR",
         "UC_DASHBOARD_USERNAME",
         "UC_DASHBOARD_TOKEN",
         "UC_DASHBOARD_TRUST_LOCALHOST",
@@ -134,6 +138,7 @@ def test_session_tokens_are_signed_expiring_and_bound_to_credentials():
     payload_b64 = token.split(".")[1]
     padded = payload_b64 + "=" * (-len(payload_b64) % 4)
     payload = json.loads(base64.urlsafe_b64decode(padded))
+    assert len(payload.pop("jti")) == 32
     assert payload == {"v": 1, "sub": "alice", "iat": 10_000, "exp": 10_600}
 
     prefix, body, signature = token.split(".")
@@ -173,6 +178,30 @@ def test_session_tokens_are_signed_expiring_and_bound_to_credentials():
     assert shorter.verify_session(token, now=10_000) is None
 
 
+def test_password_rotation_invalidates_sessions_with_fixed_signing_secret():
+    old = DashboardLogin.from_env(
+        {
+            "DASHBOARD_USERNAME": "operator",
+            "DASHBOARD_PASSWORD": "first-pw",
+            "DASHBOARD_SESSION_SECRET": "separate-signing-secret",
+        }
+    )
+    rotated = DashboardLogin.from_env(
+        {
+            "DASHBOARD_USERNAME": "operator",
+            "DASHBOARD_PASSWORD": "second-pw",
+            "DASHBOARD_SESSION_SECRET": "separate-signing-secret",
+        }
+    )
+    assert old is not None and rotated is not None
+    token, _ = old.issue_session(now=10_000)
+    assert old.verify_session(token, now=10_001) == "operator"
+    # The signing secret deliberately stayed the same; the password change
+    # alone must revoke every previously issued browser session.
+    assert rotated.verify_session(token, now=10_001) is None
+    assert rotated.verify_credentials("operator", "second-pw") is True
+
+
 def test_credential_verification_rejects_non_strings_and_both_factors_must_match():
     login = DashboardLogin(username="alice", password="pw", gateway_token=None)
     assert login.verify_credentials("alice", "pw") is True
@@ -203,13 +232,21 @@ async def test_login_returns_signed_session_and_gateway_capability(monkeypatch):
         assert payload["token_type"] == "bearer"
         assert payload["expires_in"] == DEFAULT_SESSION_TTL_SECONDS
         assert isinstance(payload["expires_at"], int)
-        assert payload["gateway_access_token"] == "gateway-bearer"
+        assert payload["gateway_access_token"].startswith("ugw1.")
+        assert payload["gateway_access_token"] != "gateway-bearer"
+        assert payload["gateway_token_type"] == "bearer"
+        assert payload["gateway_expires_in"] == DEFAULT_GATEWAY_CAPABILITY_TTL_SECONDS
+        assert isinstance(payload["gateway_expires_at"], int)
         access_token = payload["access_token"]
         assert access_token.startswith("ucs1.")
         assert access_token not in ("s3cret-login", "gateway-bearer")
         assert "s3cret-login" not in response.text
         assert app._login is not None
         assert app._login.verify_session(access_token) == "operator"
+        session_claims = app._login.verify_session_claims(access_token)
+        gateway_claims = app._login.verify_gateway_capability(payload["gateway_access_token"])
+        assert session_claims is not None and gateway_claims is not None
+        assert gateway_claims["sid"] == session_claims["jti"]
 
         status = await client.get("/dashboard/api/auth/status")
         assert status.status_code == 200
@@ -220,8 +257,9 @@ async def test_login_returns_signed_session_and_gateway_capability(monkeypatch):
         )
         assert status.json() == {"auth_required": True, "authenticated": True}
 
+        # Query-string sessions are restricted to the SSE stream.
         status = await client.get("/dashboard/api/auth/status", params={"token": access_token})
-        assert status.json() == {"auth_required": True, "authenticated": True}
+        assert status.json() == {"auth_required": True, "authenticated": False}
 
         # Legacy automation bearer still authenticates the REST API.
         status = await client.get(
@@ -241,6 +279,73 @@ async def test_login_returns_signed_session_and_gateway_capability(monkeypatch):
             "/dashboard/api/auth/status", headers={"Authorization": f"Bearer {forged}"}
         )
         assert status.json() == {"auth_required": True, "authenticated": False}
+
+
+def test_gateway_capability_is_scoped_short_lived_and_password_bound():
+    old = DashboardLogin(
+        username="alice",
+        password="first-pw",
+        gateway_token="static-service-token",
+        signing_secret="fixed-signing-secret",
+        gateway_capability_ttl_seconds=120,
+    )
+    rotated = DashboardLogin(
+        username="alice",
+        password="second-pw",
+        gateway_token="static-service-token",
+        signing_secret="fixed-signing-secret",
+        gateway_capability_ttl_seconds=120,
+    )
+    assert old.gateway_capability_ttl_seconds == 120
+    capability, expires_at = old.issue_gateway_capability(now=10_000)
+    assert capability.startswith("ugw1.")
+    assert expires_at == 10_120
+    assert capability != "static-service-token"
+    parts = capability.split(".")
+    assert len(parts) == 3
+    raw = parts[1] + "=" * (-len(parts[1]) % 4)
+    payload = json.loads(base64.urlsafe_b64decode(raw))
+    assert len(payload.pop("jti")) == 32
+    assert payload == {"v": 1, "aud": "gateway", "sub": "alice", "iat": 10_000, "exp": 10_120}
+    # Domain separation: a Gateway capability is not a Dashboard REST session.
+    assert old.verify_session(capability, now=10_001) is None
+    reissued, reissued_expires = old.issue_gateway_capability(now=10_000)
+    assert reissued_expires == expires_at and reissued != capability
+    assert old.verify_gateway_capability(capability, now=10_001)["exp"] == 10_120
+    assert rotated.issue_gateway_capability(now=10_000)[0] != capability
+
+
+@pytest.mark.asyncio
+async def test_gateway_capability_refresh_requires_auth_and_never_returns_the_static_token(
+    monkeypatch,
+):
+    _configure_login(monkeypatch)
+    app = _app()
+    async with _client(app) as anonymous:
+        assert (await anonymous.post("/dashboard/api/auth/gateway-token")).status_code == 401
+    async with _client(app) as client:
+        login = await client.post(
+            "/dashboard/api/auth/login",
+            json={"username": "operator", "password": "s3cret-login"},
+        )
+        session = login.json()["access_token"]
+        refreshed = await client.post(
+            "/dashboard/api/auth/gateway-token",
+            headers={"Authorization": f"Bearer {session}"},
+        )
+    assert refreshed.status_code == 200
+    assert refreshed.headers["cache-control"] == "no-store"
+    payload = refreshed.json()
+    assert payload["gateway_access_token"].startswith("ugw1.")
+    assert payload["gateway_access_token"] != "gateway-bearer"
+    assert payload["gateway_token_type"] == "bearer"
+    assert payload["expires_in"] == DEFAULT_GATEWAY_CAPABILITY_TTL_SECONDS
+    assert isinstance(payload["expires_at"], int)
+    assert app._login is not None
+    session_claims = app._login.verify_session_claims(session)
+    refreshed_claims = app._login.verify_gateway_capability(payload["gateway_access_token"])
+    assert session_claims is not None and refreshed_claims is not None
+    assert refreshed_claims["sid"] == session_claims["jti"]
 
 
 @pytest.mark.asyncio
@@ -270,7 +375,7 @@ async def test_signed_session_opens_protected_routes_but_is_not_a_legacy_passwor
             params={"token": session},
             json={"description": ""},
         )
-        assert via_query.status_code == 400
+        assert via_query.status_code == 401
 
         legacy = await client.post(
             "/dashboard/api/tasks/submit",
@@ -364,14 +469,16 @@ async def test_token_only_deployment_gets_username_admin_and_shared_password(mon
         assert accepted.status_code == 200
         payload = accepted.json()
         assert payload["username"] == "admin"
-        assert payload["gateway_access_token"] == "legacy-shared-token"
+        assert payload["gateway_access_token"].startswith("ugw1.")
+        assert payload["gateway_access_token"] != "legacy-shared-token"
+        assert app._login.gateway_token == "legacy-shared-token"
         assert payload["access_token"] != "legacy-shared-token"
         assert app._login is not None
         assert app._login.verify_session(payload["access_token"]) == "admin"
 
 
 @pytest.mark.asyncio
-async def test_dashboard_only_password_returns_empty_gateway_token(monkeypatch):
+async def test_dashboard_only_password_issues_signed_gateway_capability(monkeypatch):
     monkeypatch.setenv("DASHBOARD_USERNAME", "local-operator")
     monkeypatch.setenv("DASHBOARD_PASSWORD", "local-password")
     app = _app()
@@ -381,7 +488,9 @@ async def test_dashboard_only_password_returns_empty_gateway_token(monkeypatch):
             json={"username": "local-operator", "password": "local-password"},
         )
     assert response.status_code == 200
-    assert response.json()["gateway_access_token"] is None
+    payload = response.json()
+    assert payload["gateway_access_token"].startswith("ugw1.")
+    assert payload["gateway_expires_in"] == DEFAULT_GATEWAY_CAPABILITY_TTL_SECONDS
 
 
 @pytest.mark.asyncio
@@ -471,3 +580,86 @@ async def test_isolated_login_accepts_custom_ttl_and_signing_secret(monkeypatch)
     other = _app()
     assert other._login is not None
     assert other._login.verify_session(token) is None
+
+
+@pytest.mark.asyncio
+async def test_repeated_failed_logins_are_throttled_with_429(monkeypatch):
+    _configure_login(monkeypatch)
+    app = _app()
+    async with _client(app) as client:
+        for _ in range(dashboard_app.LOGIN_MAX_FAILED_ATTEMPTS):
+            failed = await client.post(
+                "/dashboard/api/auth/login",
+                json={"username": "operator", "password": "not-the-password"},
+            )
+            assert failed.status_code == 401
+        blocked = await client.post(
+            "/dashboard/api/auth/login",
+            json={"username": "operator", "password": "s3cret-login"},
+        )
+    assert blocked.status_code == 429
+    assert blocked.headers["cache-control"] == "no-store"
+    assert int(blocked.headers["retry-after"]) >= 1
+    assert blocked.json()["error"]["code"] == "too_many_attempts"
+
+
+@pytest.mark.asyncio
+async def test_successful_login_resets_failed_attempt_bucket(monkeypatch):
+    _configure_login(monkeypatch)
+    app = _app()
+    async with _client(app) as client:
+        for _ in range(4):
+            failed = await client.post(
+                "/dashboard/api/auth/login",
+                json={"username": "operator", "password": "wrong"},
+            )
+            assert failed.status_code == 401
+        success = await client.post(
+            "/dashboard/api/auth/login",
+            json={"username": "operator", "password": "s3cret-login"},
+        )
+        assert success.status_code == 200
+        for _ in range(4):
+            failed = await client.post(
+                "/dashboard/api/auth/login",
+                json={"username": "operator", "password": "wrong-again"},
+            )
+            assert failed.status_code == 401
+        recovered = await client.post(
+            "/dashboard/api/auth/login",
+            json={"username": "operator", "password": "s3cret-login"},
+        )
+    assert recovered.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_login_rejects_oversized_body_before_parsing(monkeypatch):
+    _configure_login(monkeypatch)
+    app = _app()
+    async with _client(app) as client:
+        response = await client.post(
+            "/dashboard/api/auth/login",
+            content=b" " * (dashboard_app.LOGIN_MAX_BODY_BYTES + 1),
+            headers={"Content-Type": "application/json"},
+        )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "payload_too_large"
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_login_limiter_state_is_bounded_and_expires():
+    now = [100.0]
+    limiter = dashboard_app._LoginAttemptLimiter(
+        max_failures=2,
+        window_seconds=10.0,
+        max_tracked=2,
+        clock=lambda: now[0],
+    )
+    for key in ("a", "b", "c", "d"):
+        limiter.record_failure(key)
+    assert len(limiter._failures) <= 2
+
+    limiter.record_failure("c")
+    assert limiter.retry_after("c") > 0
+    now[0] += 11.0
+    assert limiter.retry_after("c") == 0

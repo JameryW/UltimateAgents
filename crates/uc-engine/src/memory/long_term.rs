@@ -575,6 +575,10 @@ fn scope_to_filter(scope: &MemorySearchScope) -> Option<Filter> {
             "scope",
             "global".to_string(),
         )])),
+        MemorySearchScope::Task { task_id } => Some(Filter::must([Condition::matches(
+            "scope",
+            format!("task:{}", task_id),
+        )])),
         MemorySearchScope::All => None,
     }
 }
@@ -671,6 +675,9 @@ fn matches_scope(key: &MemoryKey, scope: &MemorySearchScope) -> bool {
             matches!(key, MemoryKey::Project { project_id: pid, .. } if pid == project_id)
         }
         MemorySearchScope::Global => matches!(key, MemoryKey::Global { .. }),
+        MemorySearchScope::Task { task_id } => {
+            matches!(key, MemoryKey::Task { task_id: tid, .. } if tid == task_id)
+        }
         MemorySearchScope::All => true,
     }
 }
@@ -785,6 +792,16 @@ mod tests {
         assert!(matches_scope(&global_key, &MemorySearchScope::Global));
         assert!(!matches_scope(&task_key, &MemorySearchScope::Global));
         assert!(matches_scope(&task_key, &MemorySearchScope::All));
+        let task_scope = MemorySearchScope::Task {
+            task_id: "t1".to_string(),
+        };
+        assert!(matches_scope(&task_key, &task_scope));
+        let other_task = MemoryKey::Task {
+            task_id: "t2".to_string(),
+            key: "k".to_string(),
+        };
+        assert!(!matches_scope(&other_task, &task_scope));
+        assert!(!matches_scope(&global_key, &task_scope));
     }
 
     #[tokio::test]

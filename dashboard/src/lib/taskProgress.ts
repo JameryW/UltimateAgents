@@ -1,7 +1,7 @@
 import type { SubtaskSummary, TaskSummary } from "@/types/dashboard";
 
 const DONE_STATUSES = new Set(["completed", "done", "success", "succeeded"]);
-const RUNNING_STATUSES = new Set(["in_progress", "running", "assigned", "started", "executing"]);
+const RUNNING_STATUSES = new Set(["in_progress", "running", "assigned", "started", "executing", "retrying"]);
 
 export function clampPercent(value: number | null | undefined): number {
   const n = Number(value ?? 0);
@@ -26,22 +26,19 @@ export function subtaskShortLabel(id: string, baseLength = 8): string {
 }
 
 export function isSubtaskDone(subtask: Pick<SubtaskSummary, "status" | "step_status" | "percent">): boolean {
-  return DONE_STATUSES.has(subtask.status)
-    || subtask.step_status === "completed"
-    || clampPercent(subtask.percent) >= 100;
+  return DONE_STATUSES.has(subtask.status);
 }
 
 export function isSubtaskRunning(subtask: Pick<SubtaskSummary, "status" | "step_status" | "percent">): boolean {
   if (isSubtaskDone(subtask)) return false;
   return RUNNING_STATUSES.has(subtask.status)
-    || subtask.step_status === "started"
     || (typeof subtask.percent === "number" && clampPercent(subtask.percent) > 0 && clampPercent(subtask.percent) < 100);
 }
 
 export type AggregateSubtaskProgress = {
   completed: number;
   total: number;
-  /** Mean of subtask percents when any report percent; else completed/total * 100. */
+  /** Mean over every known subtask: completed nodes count 100, unknown percent counts 0. */
   percent: number;
   /** First running subtask phase (or empty). */
   phase: string;
@@ -58,10 +55,12 @@ export function aggregateSubtaskProgress(
   const total = list.length;
   const completed = list.filter(isSubtaskDone).length;
   const running = list.find(isSubtaskRunning);
-  const withPercent = list.filter((s) => typeof s.percent === "number");
-  const meanPercent = withPercent.length > 0
-    ? withPercent.reduce((sum, s) => sum + clampPercent(s.percent), 0) / withPercent.length
-    : total > 0 ? (completed / total) * 100 : 0;
+  const meanPercent = total > 0
+    ? list.reduce((sum, s) => {
+        if (isSubtaskDone(s)) return sum + 100;
+        return sum + (typeof s.percent === "number" ? clampPercent(s.percent) : 0);
+      }, 0) / total
+    : 0;
   return {
     completed,
     total,

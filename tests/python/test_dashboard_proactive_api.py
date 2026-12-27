@@ -31,6 +31,12 @@ from ultimate_agents.proactive.watchdog_input import apply_verdict
 
 _API_LOGGER = "ultimate_agents.dashboard.proactive_api"
 
+
+@pytest.fixture(autouse=True)
+def _clean_operator_identity(monkeypatch):
+    monkeypatch.delenv("UC_OPERATOR_ID", raising=False)
+
+
 _ENDPOINTS: list[tuple[str, str, dict[str, Any] | None]] = [
     ("get", "/api/proactive/state", None),
     ("post", "/api/proactive/mode", {"mode": "observe"}),
@@ -135,7 +141,11 @@ def test_mode_set_forwards_the_full_payload() -> None:
     with _client(fake) as client:
         response = client.post("/api/proactive/mode", json=body)
     assert response.status_code == 200
-    assert fake.calls == [("proactive.mode.set", body)]
+    expected = dict(body)
+    expected["principal_kind"] = proactive_api.DEFAULT_PRINCIPAL_KIND
+    expected["principal_id"] = proactive_api.DEFAULT_PRINCIPAL_ID
+    assert expected["principal_id"] == "operator"  # not the claimed "alice"
+    assert fake.calls == [("proactive.mode.set", expected)]
     assert response.json()["state"]["mode"] == "propose"
 
 
@@ -176,7 +186,6 @@ def test_mode_set_rejects_an_unknown_token_without_calling_the_gateway(mode: obj
         {"mode": "off", "max_tokens_per_action": 1.5},
         {"mode": "off", "always_require_approval": "yes"},
         {"mode": "off", "reason": 7},
-        {"mode": "off", "principal_id": ""},
     ],
 )
 def test_mode_set_rejects_malformed_fields(body: dict[str, Any]) -> None:
@@ -326,7 +335,12 @@ def test_proposal_decide_forwards_an_approval() -> None:
     with _client(fake) as client:
         response = client.post(
             "/api/proactive/proposals/p1/decide",
-            json={"decision": "approve", "by": "alice"},
+            json={
+                "decision": "approve",
+                "by": "alice",
+                "principal_kind": "service",
+                "principal_id": "root",
+            },
         )
     assert response.status_code == 200
     assert fake.calls == [
@@ -335,7 +349,7 @@ def test_proposal_decide_forwards_an_approval() -> None:
             {
                 "proposal_id": "p1",
                 "decision": "approve",
-                "by": "alice",
+                "by": proactive_api.DEFAULT_PRINCIPAL_ID,
                 "principal_kind": proactive_api.DEFAULT_PRINCIPAL_KIND,
                 "principal_id": proactive_api.DEFAULT_PRINCIPAL_ID,
             },
@@ -353,6 +367,7 @@ def test_proposal_decide_forwards_a_rejection_with_its_reason() -> None:
     payload = fake.calls[0][1]
     assert payload["decision"] == "reject"
     assert payload["reason"] == "not worth it"
+    assert payload["by"] == proactive_api.DEFAULT_PRINCIPAL_ID
 
 
 @pytest.mark.parametrize("decision", ["approve!", "APPROVE", "", 3, None])

@@ -5,12 +5,12 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { createServer } from "./vite-test-server.mjs";
 
 const dashboardRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 test("selecting a historical task renders persisted subtask state and result", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { TasksPanel } = await vite.ssrLoadModule("/src/components/panels/TasksPanel.tsx");
     const task = {
@@ -45,7 +45,7 @@ test("selecting a historical task renders persisted subtask state and result", a
 });
 
 test("tasks command-center: list chip, live strip, swarm rows, session log roles", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const progress = await vite.ssrLoadModule("/src/lib/taskProgress.ts");
     const {
@@ -89,13 +89,13 @@ test("tasks command-center: list chip, live strip, swarm rows, session log roles
     const agg = aggregateSubtaskProgress(subtasks);
     assert.equal(agg.completed, 1);
     assert.equal(agg.total, 3);
-    assert.equal(agg.percent, 71); // mean of 100 + 42
+    assert.equal(agg.percent, 47); // mean of 100 + 42 + 0 over all three subtasks
     assert.equal(agg.phase, "executing");
     assert.equal(agg.stepAgent, "codex");
     assert.equal(agg.hasRunning, true);
 
     const chip = taskListProgressChip({ status: "in_progress", subtasks });
-    assert.deepEqual(chip, { percent: 71, phase: "executing" });
+    assert.deepEqual(chip, { percent: 47, phase: "executing" });
     assert.equal(taskListProgressChip({ status: "completed", subtasks }), null);
 
     const { TasksPanel } = await vite.ssrLoadModule("/src/components/panels/TasksPanel.tsx");
@@ -126,7 +126,7 @@ test("tasks command-center: list chip, live strip, swarm rows, session log roles
     assert.match(listHtml, /data-testid="terminal-task-row"/);
     assert.match(listHtml, /terminal-task-row[^"]*\bis-selected\b|\bis-selected\b[^"]*terminal-task-row/);
     assert.match(listHtml, /data-testid="terminal-task-progress-chip"/);
-    assert.match(listHtml, /71% · executing/);
+    assert.match(listHtml, /47% · executing/);
     assert.doesNotMatch(listHtml, /border-l-blue-500/);
 
     const events = [
@@ -268,7 +268,7 @@ test("tasks command-center: list chip, live strip, swarm rows, session log roles
 });
 
 test("workers command-center: neon rows, mini-bar load, assignment swarm strip", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { WorkersPanel, workerRowNeon, workerLoadTone } = await vite.ssrLoadModule(
       "/src/components/panels/WorkersPanel.tsx",
@@ -454,7 +454,7 @@ test("workers command-center: neon rows, mini-bar load, assignment swarm strip",
 });
 
 test("logs command-center: session rows, terminal chips, shell layout", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { EventLogPanel } = await vite.ssrLoadModule("/src/components/panels/EventLogPanel.tsx");
     const { TerminalDashboard } = await vite.ssrLoadModule("/src/components/terminal/TerminalDashboard.tsx");
@@ -604,7 +604,7 @@ test("logs command-center: session rows, terminal chips, shell layout", async ()
 });
 
 test("search command-center: terminal chips, neon rows, shell layout", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const {
       SearchPanel,
@@ -762,7 +762,7 @@ test("search command-center: terminal chips, neon rows, shell layout", async () 
 });
 
 test("inference command-center: terminal layout, rows, chips, recovery", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const {
       InferenceBoard,
@@ -952,7 +952,7 @@ test("inference command-center: terminal layout, rows, chips, recovery", async (
 });
 
 test("the operations dashboard opens on the live command-center overview", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { TerminalDashboard } = await vite.ssrLoadModule("/src/components/terminal/TerminalDashboard.tsx");
     const running = {
@@ -1066,7 +1066,7 @@ test("the operations dashboard opens on the live command-center overview", async
 });
 
 test("command-center swarm falls back to workers when no running subtasks", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { TerminalDashboard } = await vite.ssrLoadModule("/src/components/terminal/TerminalDashboard.tsx");
     const idle = {
@@ -1136,7 +1136,7 @@ test("command-center swarm falls back to workers when no running subtasks", asyn
 });
 
 test("command-center active stage marches: dispatch queue and review terminal", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const mod = await vite.ssrLoadModule("/src/components/terminal/TerminalDashboard.tsx");
     const { TerminalDashboard, deriveActiveStage } = mod;
@@ -1313,7 +1313,7 @@ function emptyClusterProps(overrides = {}) {
 }
 
 test("command-center preview activates offline with empty cluster and drops when live data arrives", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const mod = await vite.ssrLoadModule("/src/components/terminal/TerminalDashboard.tsx");
     const { TerminalDashboard, shouldUseCommandCenterPreview } = mod;
@@ -1398,7 +1398,7 @@ test("command-center preview activates offline with empty cluster and drops when
 });
 
 test("command-center merges interactionLog into session feed and diffs pill flashes", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const mod = await vite.ssrLoadModule("/src/components/terminal/TerminalDashboard.tsx");
     const {
@@ -1537,7 +1537,7 @@ test("command-center merges interactionLog into session feed and diffs pill flas
 });
 
 test("command-center autofocus helper, stage chip, and first-visit dark preference", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const mod = await vite.ssrLoadModule("/src/components/terminal/TerminalDashboard.tsx");
     const {
@@ -1647,7 +1647,7 @@ test("command-center autofocus helper, stage chip, and first-visit dark preferen
 });
 
 test("command-center stage nav, elapsed helper, and live handoff", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const mod = await vite.ssrLoadModule("/src/components/terminal/TerminalDashboard.tsx");
     const {
@@ -1740,7 +1740,7 @@ test("command-center stage nav, elapsed helper, and live handoff", async () => {
 });
 
 test("subtask labels keep the -sN suffix so sibling subtasks do not collide", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { subtaskShortLabel } = await vite.ssrLoadModule("/src/lib/taskProgress.ts");
     const base = "11c4901e-2f86-42a2-8ab7-b4b1b6a8abb8";
@@ -1757,7 +1757,7 @@ test("subtask labels keep the -sN suffix so sibling subtasks do not collide", as
 });
 
 test("command palette filters commands case-insensitively and renders a dialog", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { CommandPalette, filterPaletteCommands } = await vite.ssrLoadModule(
       "/src/components/terminal/CommandPalette.tsx",
@@ -1787,7 +1787,7 @@ test("command palette filters commands case-insensitively and renders a dialog",
   }
 });
 test("memory panel renders the read / write / search surface", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { MemoryPanel } = await vite.ssrLoadModule("/src/components/panels/MemoryPanel.tsx");
     const html = renderToStaticMarkup(React.createElement(MemoryPanel, { grpcState: "connected" }));

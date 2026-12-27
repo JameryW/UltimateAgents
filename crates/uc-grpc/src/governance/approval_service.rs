@@ -132,6 +132,10 @@ fn approval_error(error: ApprovalStoreError) -> OpError {
             "approval_not_found",
             format!("approval '{id}' does not exist"),
         ),
+        ApprovalStoreError::InvalidCursor { cursor } => OpError::invalid(
+            "invalid_cursor",
+            format!("invalid approval cursor '{cursor}'"),
+        ),
         ApprovalStoreError::Store(error) => {
             OpError::internal("approval_store_failed", error.to_string())
         }
@@ -230,23 +234,56 @@ pub async fn request_approval(
     })
 }
 
-/// List approvals, newest first.
-pub async fn list_approvals(
+/// One cursor-page of approvals, newest first, plus the next opaque cursor.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListApprovalsOutcome {
+    pub approvals: Vec<ApprovalView>,
+    pub next_cursor: Option<String>,
+}
+
+/// List one page using the cursor contract (stable across concurrent state changes).
+pub async fn list_approvals_page(
     governance: &Governance,
     request: crate::ultimate_coders::ListApprovalsRequest,
-) -> OpResult<Vec<ApprovalView>> {
+) -> OpResult<ListApprovalsOutcome> {
     let state = match optional_text(request.state.as_deref()) {
         Some(token) => Some(parse_state(&token)?),
         None => None,
     };
     let limit = clamp_limit(request.limit);
-    let offset = request.offset as usize;
-    let approvals = governance
-        .approvals
-        .list_page(state, limit, offset)
-        .await
-        .map_err(approval_error)?;
-    Ok(approvals.iter().map(ApprovalView::from_approval).collect())
+    let cursor = optional_text(Some(request.cursor.as_str()));
+    // First-page (offset 0, empty cursor) requests use the cursor walk so
+    // exports can enter stable pagination. A non-zero offset without a cursor
+    // is the legacy offset API (still used by direct RPC clients and mixed
+    // versions), and keeps its historical behaviour.
+    let (approvals, next_cursor) = if cursor.is_none() && request.offset > 0 {
+        (
+            governance
+                .approvals
+                .list_page(state, limit, request.offset as usize)
+                .await
+                .map_err(approval_error)?,
+            None,
+        )
+    } else {
+        governance
+            .approvals
+            .list_page_cursor(state, limit, cursor.as_deref())
+            .await
+            .map_err(approval_error)?
+    };
+    Ok(ListApprovalsOutcome {
+        approvals: approvals.iter().map(ApprovalView::from_approval).collect(),
+        next_cursor,
+    })
+}
+
+/// Compatibility wrapper for callers that only need the first page values.
+pub async fn list_approvals(
+    governance: &Governance,
+    request: crate::ultimate_coders::ListApprovalsRequest,
+) -> OpResult<Vec<ApprovalView>> {
+    Ok(list_approvals_page(governance, request).await?.approvals)
 }
 
 fn parse_state(token: &str) -> OpResult<ApprovalState> {
@@ -374,10 +411,15 @@ impl ApprovalService for ApprovalServiceImpl {
         &self,
         request: tonic::Request<crate::ultimate_coders::ListApprovalsRequest>,
     ) -> Result<tonic::Response<crate::ultimate_coders::ListApprovalsResponse>, tonic::Status> {
-        let approvals = list_approvals(&self.governance, request.into_inner()).await?;
+        let outcome = list_approvals_page(&self.governance, request.into_inner()).await?;
         Ok(tonic::Response::new(
             crate::ultimate_coders::ListApprovalsResponse {
-                approvals: approvals.iter().map(ApprovalView::to_proto).collect(),
+                approvals: outcome
+                    .approvals
+                    .iter()
+                    .map(ApprovalView::to_proto)
+                    .collect(),
+                next_cursor: outcome.next_cursor.unwrap_or_default(),
             },
         ))
     }
@@ -463,6 +505,7 @@ mod tests {
                 state: Some("pending".to_string()),
                 limit: 10,
                 offset: 0,
+                cursor: String::new(),
             },
         )
         .await
@@ -502,6 +545,7 @@ mod tests {
                 state: None,
                 limit: 2,
                 offset: 0,
+                cursor: String::new(),
             },
         )
         .await
@@ -512,6 +556,7 @@ mod tests {
                 state: None,
                 limit: 2,
                 offset: 2,
+                cursor: String::new(),
             },
         )
         .await
@@ -527,6 +572,46 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), total, "no document appears on two pages");
+    }
+
+    #[tokio::test]
+    async fn listing_returns_an_opaque_next_cursor() {
+        let governance = governance();
+        for index in 0..3 {
+            let mut request = request("scale_workers");
+            request.case_id = Some(format!("cursor-{index}"));
+            request.action_digest = Some(format!("cursor-args-{index}"));
+            request_approval(&governance, request)
+                .await
+                .expect("request");
+        }
+        let first = list_approvals_page(
+            &governance,
+            crate::ultimate_coders::ListApprovalsRequest {
+                state: None,
+                limit: 2,
+                offset: 0,
+                cursor: String::new(),
+            },
+        )
+        .await
+        .expect("page 1");
+        assert_eq!(first.approvals.len(), 2);
+        let cursor = first.next_cursor.expect("a third row remains");
+        let second = list_approvals_page(
+            &governance,
+            crate::ultimate_coders::ListApprovalsRequest {
+                state: None,
+                limit: 2,
+                offset: 0,
+                cursor,
+            },
+        )
+        .await
+        .expect("page 2");
+        assert_eq!(second.approvals.len(), 1);
+        assert!(second.next_cursor.is_none());
+        assert_ne!(first.approvals[0].id, second.approvals[0].id);
     }
 
     #[tokio::test]

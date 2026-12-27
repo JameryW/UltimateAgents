@@ -155,43 +155,57 @@ impl AttentionBoard {
         &self,
         case_id: &str,
     ) -> Result<Option<AttentionItem>, AttentionBoardError> {
-        let items = self.view.list::<AttentionItem>(2000).await?;
+        // `resolved_at` is skipped when None, so a storage-side missing-field
+        // query returns every open item regardless of how many resolved items
+        // sort before it.
+        let items = self
+            .view
+            .list_missing::<AttentionItem>("resolved_at")
+            .await?;
         Ok(items
             .into_iter()
             .map(|(item, _version)| item)
-            .filter(|item| item.case_id == case_id && item.is_open())
+            .filter(|item| item.case_id == case_id)
             .max_by_key(|item| item.since))
     }
 
     /// The operator worklist: open items, human decisions first, then priority, then
     /// age. Resolved items are excluded unless asked for.
+    pub async fn worklist_all(
+        &self,
+        include_resolved: bool,
+    ) -> Result<Vec<AttentionItem>, AttentionBoardError> {
+        let items = if include_resolved {
+            self.view.list_all::<AttentionItem>().await?
+        } else {
+            self.view
+                .list_missing::<AttentionItem>("resolved_at")
+                .await?
+        };
+        let mut items: Vec<AttentionItem> =
+            items.into_iter().map(|(item, _version)| item).collect();
+        items.sort_by_key(|item| item.worklist_order_key());
+        Ok(items)
+    }
+
     pub async fn worklist(
         &self,
         include_resolved: bool,
         limit: usize,
     ) -> Result<Vec<AttentionItem>, AttentionBoardError> {
-        let items = self
-            .view
-            .list::<AttentionItem>(limit.saturating_mul(4).max(50))
-            .await?;
-        let mut items: Vec<AttentionItem> = items
-            .into_iter()
-            .map(|(item, _version)| item)
-            .filter(|item| include_resolved || item.is_open())
-            .collect();
-        items.sort_by_key(|item| item.worklist_order_key());
+        let mut items = self.worklist_all(include_resolved).await?;
         items.truncate(limit);
         Ok(items)
     }
 
     /// Count open items by kind — the raw material of [`Self::capacity`].
     pub async fn open_counts(&self) -> Result<Vec<(AttentionKind, u32)>, AttentionBoardError> {
-        let items = self.view.list::<AttentionItem>(2000).await?;
+        let items = self
+            .view
+            .list_missing::<AttentionItem>("resolved_at")
+            .await?;
         let mut counts: Vec<(AttentionKind, u32)> = Vec::new();
         for (item, _version) in items {
-            if !item.is_open() {
-                continue;
-            }
             match counts.iter_mut().find(|(kind, _)| *kind == item.kind) {
                 Some((_, count)) => *count += 1,
                 None => counts.push((item.kind, 1)),
@@ -364,5 +378,53 @@ mod tests {
             .await
             .expect_err("unknown item");
         assert!(matches!(error, AttentionBoardError::NotFound { .. }));
+    }
+
+    #[tokio::test]
+    async fn open_items_survive_large_resolved_history_and_later_keys() {
+        let board = board();
+        // Resolved records sort first and outnumber both the old 4*limit page
+        // and the old 2000-record open_for_case/open_counts scan.
+        for index in 0..2100 {
+            let mut resolved = item(&format!("resolved-{index:04}"), AttentionKind::WaitingEvent);
+            resolved.id = format!("att-000-{index:04}");
+            resolved.resolve(
+                AttentionResolution::Automatic {
+                    detail: "historical".to_string(),
+                },
+                now(),
+            );
+            board
+                .view
+                .put(&resolved.id, &resolved, Some(0))
+                .await
+                .unwrap();
+        }
+
+        let open = board
+            .raise(item("open-case", AttentionKind::Blocked), now())
+            .await
+            .unwrap()
+            .0;
+
+        let worklist = board.worklist(false, 10).await.unwrap();
+        assert_eq!(worklist.len(), 1);
+        assert_eq!(worklist[0].id, open.id);
+        assert_eq!(
+            board
+                .open_for_case("open-case")
+                .await
+                .unwrap()
+                .map(|i| i.id),
+            Some(open.id.clone())
+        );
+        let counts = board.open_counts().await.unwrap();
+        assert_eq!(
+            counts
+                .iter()
+                .find(|(kind, _)| *kind == AttentionKind::Blocked)
+                .map(|(_, count)| *count),
+            Some(1)
+        );
     }
 }

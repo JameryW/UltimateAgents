@@ -15,6 +15,7 @@
 
 export type TerminalView =
   | "overview"
+  | "enterprise"
   | "tasks"
   | "workers"
   | "search"
@@ -28,6 +29,7 @@ export type TerminalView =
 
 export const TERMINAL_VIEWS: readonly TerminalView[] = [
   "overview",
+  "enterprise",
   "tasks",
   "workers",
   "search",
@@ -49,6 +51,7 @@ const DASHBOARD_PREFIX = "/dashboard";
  */
 export const LETTER_VIEWS: Readonly<Record<string, TerminalView>> = {
   o: "overview",
+  g: "enterprise",
   t: "tasks",
   w: "workers",
   s: "search",

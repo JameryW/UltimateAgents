@@ -4,9 +4,10 @@ The dashboard has two distinct authenticators:
 
 * **Operators** sign in with ``DASHBOARD_USERNAME`` / ``DASHBOARD_PASSWORD``.
   A successful login receives a short-lived HMAC-signed ``access_token`` that
-  the browser presents to Dashboard REST/SSE routes, plus the static
-  ``UC_DASHBOARD_TOKEN`` needed by the separately deployed Rust gRPC-Web
-  Gateway (returned only after the credentials verify).
+  the browser presents to Dashboard REST/SSE routes, plus a separately scoped
+  short-lived ``ugw1.…`` capability for the Rust gRPC-Web Gateway. Neither token
+  exposes the static service credential. The browser refreshes the Gateway
+  capability from the Dashboard session before it expires.
 * **Service clients** keep using the static ``DASHBOARD_PASSWORD`` or
   ``UC_DASHBOARD_TOKEN`` as a Bearer token, exactly as before. The legacy
   precedence (``DASHBOARD_PASSWORD`` over ``UC_DASHBOARD_TOKEN``) is preserved.
@@ -26,18 +27,24 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 from collections.abc import Mapping
 
 TOKEN_PREFIX = "ucs1"
+GATEWAY_TOKEN_PREFIX = "ugw1"
 DEFAULT_USERNAME = "admin"
 DEFAULT_SESSION_TTL_SECONDS = 12 * 60 * 60
 MIN_SESSION_TTL_SECONDS = 5 * 60
 MAX_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60
 MAX_USERNAME_LENGTH = 256
 MAX_PASSWORD_LENGTH = 4096
+DEFAULT_GATEWAY_CAPABILITY_TTL_SECONDS = 15 * 60
+MIN_GATEWAY_CAPABILITY_TTL_SECONDS = 60
+MAX_GATEWAY_CAPABILITY_TTL_SECONDS = 60 * 60
 
 _SIGNING_CONTEXT = b"ultimateagents.dashboard.session.v1"
+_GATEWAY_SIGNING_CONTEXT = b"ultimateagents.gateway.capability.v1"
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -78,6 +85,28 @@ def _parse_ttl(raw: str | None) -> int:
     return max(MIN_SESSION_TTL_SECONDS, min(MAX_SESSION_TTL_SECONDS, value))
 
 
+def _parse_gateway_ttl(raw: str | None) -> int:
+    if raw is None or not str(raw).strip():
+        return DEFAULT_GATEWAY_CAPABILITY_TTL_SECONDS
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return DEFAULT_GATEWAY_CAPABILITY_TTL_SECONDS
+    return max(
+        MIN_GATEWAY_CAPABILITY_TTL_SECONDS,
+        min(MAX_GATEWAY_CAPABILITY_TTL_SECONDS, value),
+    )
+
+
+def _valid_token_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and 16 <= len(value) <= 64
+        and value.isascii()
+        and all(character.isalnum() or character in "_-" for character in value)
+    )
+
+
 class DashboardLogin:
     """Credential verifier and signed-session issuer for one dashboard account."""
 
@@ -89,13 +118,35 @@ class DashboardLogin:
         gateway_token: str | None,
         session_ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS,
         signing_secret: str | None = None,
+        gateway_capability_ttl_seconds: int = DEFAULT_GATEWAY_CAPABILITY_TTL_SECONDS,
     ) -> None:
         self.username = username
         self._password = password
         self.gateway_token = gateway_token or None
         self.session_ttl_seconds = session_ttl_seconds
+        self.gateway_capability_ttl_seconds = max(
+            MIN_GATEWAY_CAPABILITY_TTL_SECONDS,
+            min(MAX_GATEWAY_CAPABILITY_TTL_SECONDS, int(gateway_capability_ttl_seconds)),
+        )
         key_material = (signing_secret or password).encode("utf-8")
-        self._signing_key = hmac.new(key_material, _SIGNING_CONTEXT, hashlib.sha256).digest()
+        # Always bind sessions to the current password, including when an
+        # operator supplies a separate, long-lived signing secret. Otherwise a
+        # stolen session would survive a password reset for its full TTL.
+        # The password itself (or a reusable credential fingerprint) is never
+        # placed in the token: it only participates in deriving the HMAC key.
+        password_fingerprint = hmac.new(
+            key_material,
+            b"ultimateagents.dashboard.session.password.v1\0" + password.encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+        self._signing_key = hmac.new(
+            key_material, _SIGNING_CONTEXT + b"\0" + password_fingerprint, hashlib.sha256
+        ).digest()
+        # Domain-separated from the Dashboard session key: a Gateway token can
+        # never be replayed as a Dashboard REST session (or vice versa).
+        self._gateway_key = hmac.new(
+            self._signing_key, _GATEWAY_SIGNING_CONTEXT, hashlib.sha256
+        ).digest()
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> DashboardLogin | None:
@@ -115,6 +166,9 @@ class DashboardLogin:
             gateway_token=gateway_token,
             session_ttl_seconds=_parse_ttl(env.get("DASHBOARD_SESSION_TTL_SECONDS")),
             signing_secret=signing_secret,
+            gateway_capability_ttl_seconds=_parse_gateway_ttl(
+                env.get("DASHBOARD_GATEWAY_TOKEN_TTL_SECONDS")
+            ),
         )
 
     def verify_credentials(self, username: object, password: object) -> bool:
@@ -131,6 +185,7 @@ class DashboardLogin:
         payload = {
             "v": 1,
             "sub": self.username,
+            "jti": secrets.token_hex(16),
             "iat": issued_at,
             "exp": expires_at,
         }
@@ -141,15 +196,21 @@ class DashboardLogin:
         signature = hmac.new(self._signing_key, signing_input, hashlib.sha256).digest()
         return f"{TOKEN_PREFIX}.{encoded}.{_b64url_encode(signature)}", int(expires_at)
 
-    def verify_session(self, token: object, *, now: float | None = None) -> str | None:
-        """Return the authenticated subject for a valid, unexpired session."""
+    def verify_session_claims(
+        self, token: object, *, now: float | None = None
+    ) -> dict[str, object] | None:
+        """Return verified session claims (sub/jti/iat/exp) for a valid session."""
         if not isinstance(token, str) or len(token) > 4096:
             return None
         parts = token.split(".")
         if len(parts) != 3 or parts[0] != TOKEN_PREFIX:
             return None
         signature = _b64url_decode(parts[2])
-        if signature is None or len(signature) != hashlib.sha256().digest_size:
+        if (
+            signature is None
+            or len(signature) != hashlib.sha256().digest_size
+            or _b64url_encode(signature) != parts[2]
+        ):
             return None
         signing_input = f"{TOKEN_PREFIX}.{parts[1]}".encode()
         expected_signature = hmac.new(self._signing_key, signing_input, hashlib.sha256).digest()
@@ -182,7 +243,98 @@ class DashboardLogin:
             return None
         if not _constant_time_text_match(subject, self.username):
             return None
-        return subject
+        jti = payload.get("jti")
+        if jti is not None and not _valid_token_id(jti):
+            return None
+        return payload
+
+    def verify_session(self, token: object, *, now: float | None = None) -> str | None:
+        """Return the authenticated subject for a valid, unexpired session."""
+        claims = self.verify_session_claims(token, now=now)
+        return str(claims["sub"]) if claims is not None else None
+
+    def issue_gateway_capability(
+        self, *, now: float | None = None, session_id: str | None = None
+    ) -> tuple[str, int]:
+        """Issue a short-lived gateway-only capability bound to this credential."""
+        issued_at = int(time.time() if now is None else now)
+        expires_at = issued_at + self.gateway_capability_ttl_seconds
+        payload = {
+            "v": 1,
+            "aud": "gateway",
+            "sub": self.username,
+            "jti": secrets.token_hex(16),
+            "iat": issued_at,
+            "exp": expires_at,
+        }
+        if session_id is not None:
+            if not _valid_token_id(session_id):
+                raise ValueError("session_id must be a 16-64 character token id")
+            payload["sid"] = session_id
+        encoded = _b64url_encode(
+            json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        )
+        signing_input = f"{GATEWAY_TOKEN_PREFIX}.{encoded}".encode("ascii")
+        signature = hmac.new(self._gateway_key, signing_input, hashlib.sha256).digest()
+        return (
+            f"{GATEWAY_TOKEN_PREFIX}.{encoded}.{_b64url_encode(signature)}",
+            int(expires_at),
+        )
+
+    def verify_gateway_capability(
+        self, token: object, *, now: float | None = None
+    ) -> dict[str, object] | None:
+        """Verify a capability signature/claims for logout revocation (mirrors Rust)."""
+        if not isinstance(token, str) or not 0 < len(token) <= 4096:
+            return None
+        parts = token.split(".")
+        if len(parts) != 3 or parts[0] != GATEWAY_TOKEN_PREFIX:
+            return None
+        signature = _b64url_decode(parts[2])
+        if (
+            signature is None
+            or len(signature) != hashlib.sha256().digest_size
+            or _b64url_encode(signature) != parts[2]
+        ):
+            return None
+        signing_input = f"{GATEWAY_TOKEN_PREFIX}.{parts[1]}".encode()
+        expected = hmac.new(self._gateway_key, signing_input, hashlib.sha256).digest()
+        if not hmac.compare_digest(signature, expected):
+            return None
+        payload_bytes = _b64url_decode(parts[1])
+        if payload_bytes is None:
+            return None
+        try:
+            payload = json.loads(payload_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        issued_at = payload.get("iat")
+        expires_at = payload.get("exp")
+        if (
+            payload.get("v") != 1
+            or payload.get("aud") != "gateway"
+            or not isinstance(payload.get("sub"), str)
+            or not isinstance(issued_at, int)
+            or isinstance(issued_at, bool)
+            or not isinstance(expires_at, int)
+            or isinstance(expires_at, bool)
+        ):
+            return None
+        current = int(time.time() if now is None else now)
+        if expires_at <= current or issued_at > current + 60:
+            return None
+        if expires_at <= issued_at or expires_at - issued_at > self.gateway_capability_ttl_seconds:
+            return None
+        if not _constant_time_text_match(str(payload["sub"]), self.username):
+            return None
+        jti = payload.get("jti")
+        if jti is not None and not _valid_token_id(jti):
+            return None
+        if "sid" in payload and not _valid_token_id(payload.get("sid")):
+            return None
+        return payload
 
     def login(
         self, username: object, password: object, *, now: float | None = None
@@ -191,6 +343,12 @@ class DashboardLogin:
         if not self.verify_credentials(username, password):
             return None
         access_token, expires_at = self.issue_session(now=now)
+        session_claims = self.verify_session_claims(access_token, now=now)
+        if session_claims is None or not isinstance(session_claims.get("jti"), str):
+            return None
+        gateway_access_token, gateway_expires_at = self.issue_gateway_capability(
+            now=now, session_id=str(session_claims["jti"])
+        )
         return {
             "authenticated": True,
             "username": self.username,
@@ -198,5 +356,8 @@ class DashboardLogin:
             "token_type": "bearer",
             "expires_in": self.session_ttl_seconds,
             "expires_at": expires_at,
-            "gateway_access_token": self.gateway_token,
+            "gateway_access_token": gateway_access_token,
+            "gateway_token_type": "bearer",
+            "gateway_expires_in": self.gateway_capability_ttl_seconds,
+            "gateway_expires_at": gateway_expires_at,
         }

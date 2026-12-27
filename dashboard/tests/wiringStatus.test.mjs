@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { createServer } from "./vite-test-server.mjs";
 
 const dashboardRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -14,7 +14,7 @@ const dashboardRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
  * the arming flags, missing prerequisites and contributed events.
  */
 test("the wiring list renders state counts, flags and missing prerequisites", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { WiringStatusList } = await vite.ssrLoadModule(
       "/src/components/panels/WiringStatusPanel.tsx",

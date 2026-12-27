@@ -10,6 +10,16 @@ The old browser OMP terminal (`#/tui`) and its `/ws/tui` PTY bridge have been
 removed. Native OMP remains available separately through `run-omp.sh` and the
 `packages/uc-orchestrator` extension.
 
+## Brand icon — Ascent Ligature
+
+![UltimateAgents brand icon system: the ascent-ligature mark, its meaning, scale checks, palette and delivery set](../docs/screenshots/brand-icon-system.png)
+
+The browser icon is an original **ascent ligature** (`上升连笔`). One unbroken main stroke draws a U whose right stem climbs into the apex and diagonal of an A; a short crossbar completes the letter. It sits on a deep-teal squircle with a mint→aqua→sky ink gradient and soft mint/violet ambient light, so dark and light themes share one stable, recognizable mark.
+
+- `src/components/ui/brand-mark.tsx` is the single in-app vector source. It is used by the product header (`.home-brand-mark`), operator sign-in (`.uc-login-mark`) and operations header (`.terminal-brand-mark`). Gradient ids are scoped with `useId()`, the mark is decorative (`aria-hidden`) beside the wordmark, and an optional `title` exposes it as a named image. Keep its stroke geometry in sync with `public/favicon.svg`.
+- `public/favicon.svg` is the 64×64 master. The delivery set adds `public/favicon.ico` (16/32/48 frames), `favicon-32x32.png`, an opaque full-bleed 180×180 `apple-touch-icon.png`, transparent rounded 192/512 app icons, an opaque `icon-maskable-512.png` whose glyph stays inside the maskable safe circle, and `public/site.webmanifest`. `index.html` declares the SVG, ICO, PNG, Apple Touch and manifest entry points.
+- The old boxed monogram borders, translucent fills and font rules were removed from the header/login/terminal CSS; the dark squircle now carries its own colour in both themes. The breathing home halo and login glow remain (with `prefers-reduced-motion` shutdown), while the operations header uses a theme-aware drop shadow. `tests/brandIcon.test.mjs` guards stroke sync, accessible markup, manifest metadata and raster dimensions.
+
 ## Runtime flow
 
 ```text
@@ -39,6 +49,12 @@ Operations dashboard `#/dashboard`
 ![Theme-aware product gallery showing light-theme real interface captures inside the dark device frame](../docs/screenshots/product-overview-light-gallery.png)
 
 ![Pointer-follow hero aurora and orbiting conic border on the runtime card](../docs/screenshots/product-overview-light-aurora.png)
+
+![Enterprise solutions in the dark theme: access control and knowledge-base management side by side](../docs/screenshots/product-enterprise-dark.png)
+
+![Enterprise solutions in the light theme, English interface](../docs/screenshots/product-enterprise-light-en.png)
+
+![Enterprise solutions on a 390px phone: both pillars stacked with readable guards and controls](../docs/screenshots/product-enterprise-mobile.png)
 
 The `/` product page was refreshed with a tighter editorial rhythm and a
 real-screenshot tour directly below the hero and metrics:
@@ -162,13 +178,134 @@ real-screenshot tour directly below the hero and metrics:
   pointer aurora and halos), keeping the shared operations-shell styles
   isolated.
 
+### Enterprise solutions
+
+The overview now carries a ninth top-level destination, **企业方案 / Enterprise**
+(`#home-enterprise`), between core capabilities and the execution loop. The
+section is a two-pillar governance console built to make enterprise controls
+concrete without claiming a live policy lookup:
+
+- **权限管控 · Access control** — three independent walkthroughs: an operator
+  with `worker_scale` still waits for one-time human approval on
+  `scale_workers`; an `agent:uc-worker` request is denied by the structural
+  principal ceiling (`FORBIDDEN_PRINCIPAL_KIND`); and a project-scoped
+  `merge_grant` for `project:atlas` cannot authorise `git_push` against
+  `project:payments` (`MISSING_PERMISSION`). Built-in controls call out
+  principal ceilings, narrowed delegation, one-time approval and deny-by-default
+  handling of unknown tools.
+- **知识库管理 · Knowledge base** — evidence promotion shows the MergeArbiter's
+  merge and push receipts allowing a claim to reach `REPOSITORY`; gate refusal
+  shows a missing PASS record leaving the claim at `ATTEMPT` visibility without
+  mutating it; version and retract shows revision-bound pages that can be
+  superseded, retracted or locked (locked pages refuse automatic rewrites and
+  unlock explicitly). Built-in controls name the evidence gate, versioned
+  pages, lock/retract and budgeted retrieval.
+- **Honest framing** — the console header reads “场景演练 · 基于当前规则的能力示意，
+  非实时策略结果” (“Scenario walkthrough · illustrative rules, not a live policy
+  result”). It performs no policy RPC. The footnote separates authorization
+  from truth (“高相关不等于有权限，有权限也不等于内容为真”), names the opt-in
+  `UC_KNOWLEDGE_STAGE` rollout, and states that an empty policy snapshot denies
+  by default. A three-step adoption path closes the section: set the baseline,
+  pilot in isolation, then scale with evidence.
+
+The walkthroughs are data-driven from `src/lib/productEnterpriseCopy.ts` and
+rendered by `src/components/home/EnterpriseSolutions.tsx`; the outer section
+anchor stays in `HomePage.tsx`. Each pillar owns its selected scenario and
+switches instantly on click, Space or Enter. The switcher is a labelled button
+group (`role="group"`, `aria-pressed`, `aria-controls`) whose verdict panel is
+a named `role="region"` with `aria-live="polite"` and `aria-atomic="true"`;
+`useId()` supplies collision-free panel/title ids and a visible
+`focus-visible` ring is defined for both the buttons and the dashboard link.
+Because scenario ids are stable and each pillar keeps its state while the
+language changes, a selected scenario stays selected when switching 中文 / EN.
+All six scenarios render into equal-height desktop pillars, so cycling through
+their longer English verdicts does not shift the layout.
+
+`src/styles/homeEnterprise.css` loads after `homeAurora.css` and defines its
+own dark and light token sets under `.home-enterprise-section`. The dark console
+uses blue→cyan access accents and violet→rose knowledge accents over deep glass
+surfaces; the light theme inverts them into an icy white console with deep teal
+and plum accents while keeping all verdict tones (`allow`, `hold`, `deny`,
+`info`) and guard tones (`pass`, `hold`, `block`, `muted`) above WCAG AA
+contrast. Only transitions are added, so the existing reduced-motion shutdown
+of ambient blobs and the explicit transition reset cover the section. The
+section turns single-column below `1180px` (the phone/tablet pillars use the
+full console width instead of crushing titles and guard values), guard grids
+drop from four columns to two and chips wrap below `700px`, and the adoption
+path stacks its three steps. The eyebrow/badge group wraps rather than
+ellipsizing at narrow widths, and phone pillar titles use a 21px measure so
+the English names stay intact at 390px.
+
+The nine-link header keeps its compact icon-only switches. Desktop spacing
+steps down at `1366px`, `1279px` and `1199px` so every Chinese and English
+destination remains visible at 1280–1600px without reducing type below 12px;
+the narrow `1121–1161px` English band uses the existing horizontal nav scroll
+while keeping **Enterprise** visible. `tests/productEnterprise.test.mjs`
+guards the new route wiring, complete bilingual copy, runtime-rule anchors in
+`policy.rs` / `gate.py` / `pages.py` / `rollout.py`, accessible switcher
+markup, theme tokens, responsive rules and reduced-motion behaviour.
+
+#### Enterprise governance control plane (implemented)
+
+The homepage console's **打开企业治理控制台 / Open governance console** link now
+opens the real authenticated management surface at `#/dashboard/enterprise`
+(`G` shortcut), rendered full width as a 12th operations view. The marketing
+walkthroughs stay explicitly illustrative; this view performs actual durable
+changes against `/dashboard/api/enterprise/*`.
+
+![Enterprise access control with real directory users, built-in roles and audit trail](../docs/screenshots/enterprise-console-access-dark.png)
+
+![Enterprise knowledge management in the light theme](../docs/screenshots/enterprise-console-knowledge-light.png)
+
+- **Access control** (`EnterpriseAccessPanel.tsx`): active/disabled user stats,
+  search/status filters, create/edit directory users with per-role project
+  scopes, one-time temporary password panel, reset password, revoke sessions,
+  built-in/custom role cards, custom-role editor with permission checkboxes
+  disabled when the actor lacks that permission, second-click role deletion,
+  and newest-first audit table with outcome filtering/pagination. The server
+  enforces anti-escalation and self-lockout rules; the UI mirrors them.
+- **Knowledge management** (`EnterpriseKnowledgePanel.tsx`): status counters,
+  a published-only retrieval lab, project/status/text filters, entry list,
+  Markdown/plain-text editor, submit/approve/reject/withdraw/publish actions,
+  archive with reason, restore, delete unpublished draft, historical revision
+  picker and read-only preview. The same panel is rendered read-only for a
+  viewer: drafts return 404 and unpublished controls are absent. Content is
+  always rendered as text in `<pre>`, never as HTML.
+- **Directory sessions** carry `uce1.…` tokens and are explicitly REST-only.
+  `authStorage` recognises them for expiry, `getGatewayToken()` returns null,
+  `useAuth` disables Gateway refresh/capability for them, and `App` leaves both
+  gRPC hooks and fetchInitial gRPC calls disabled so the browser makes zero
+  Gateway requests. The owner account continues to use signed `ugw1.…`
+  capabilities. Managed logout revokes the user's generation immediately;
+  `/auth/gateway-token` returns `gateway_capability_owner_only`.
+- **Backend integration** lives in `python/ultimate_agents/enterprise/`
+  (`access.py`, `knowledge.py`, `base.py`, `route_policy.py`) and
+  `python/ultimate_agents/dashboard/enterprise_api.py`; only a small lazy
+  service hook, login/logout branch and HTTP guard middleware were added to
+  `app.py`. Login uses PBKDF2-HMAC-SHA256 hashes and generation-bound HMAC
+  sessions; authorization uses the 16-permission catalog, project-scoped
+  `knowledge.*` grants, service-level anti-escalation and a default-deny route
+  map for directory users. All records stay in the existing `RuntimeState`.
+- **Knowledge lifecycle** supports independent four-eyes review (authors cannot
+  review their own revision; rejections require a note), optimistic revision
+  conflicts, published vN staying live while vN+1 is drafted/reviewed, archive
+  withdrawing published content from retrieval, restore rewinding the working
+  pointer and a new edit allocating `max_version + 1`. Curated published
+  revisions for the exact `subtask.project_id` are packed by the worker's
+  `_knowledge_context_items` hook within the existing retrieval token budget;
+  `UC_ENTERPRISE_KB_CONTEXT=0` opts out.
+- **Design, threat boundaries, data model, API table and verification map**:
+  [docs/architecture/enterprise-governance.md](../docs/architecture/enterprise-governance.md).
+  The Rust `PolicyEngine` and existing `UC_KNOWLEDGE_STAGE` evidence gate are
+  untouched authorities; no second database or schema migration is required.
+
 ## Operations dashboard polish
 
 `src/styles/dashboardPolish.css` (loaded with `TerminalDashboard`) lifts the
 operations shell out of its original 7–10px micro type while preserving the
 terminal/command-center aesthetic:
 
-- **Header**: 60px tall, a `UA` brand mark beside `ULTIMATE AGENTS`, 12.5px
+- **Header**: 60px tall, the redesigned UA ascent-ligature icon beside `ULTIMATE AGENTS`, 12.5px
   view tabs with a clear active pill, and tab overflow that scrolls cleanly
   instead of crushing labels on narrower laptops; redundant per-tab metadata
   and the tagline are removed to make room.
@@ -179,7 +316,7 @@ terminal/command-center aesthetic:
   731px viewport).
 - **Shared chrome**: panel headings 15px, command rail 11–12.5px labels,
   status pills and notice 11.5–12px, command bar 13.5px, keybar 11px, and a
-  consistent `UA` mark. The layer uses the existing terminal colour variables,
+  consistent redesigned UA icon. The layer uses the existing terminal colour variables,
   so both dark and light themes keep their own surfaces and contrast.
 - **Tasks & Workers**: the task composer becomes a clean two-track grid
   (`138px` kind/project column + flexible description/action column) with
@@ -276,7 +413,7 @@ terminal/command-center aesthetic:
   green dispatch, blue swarm) with colored hover elevation and active-stage
   glow; the advisor card picks up a violet wash. The login aurora glows drift
   slowly, its headline pans through a wider teal/cyan/violet/amber gradient,
-  the UA mark breathes, and the submit button gains a gradient + sheen sweep.
+  the UA icon breathes, and the submit button gains a gradient + sheen sweep.
   All animations and hover transforms are disabled under
   `prefers-reduced-motion: reduce`.
 - The desktop visuals remain scoped to `≥1101px`; tablet and phone keep their
@@ -386,9 +523,11 @@ Environment:
 | --- | --- |
 | `DASHBOARD_USERNAME` | Operator username (default `admin`; `UC_DASHBOARD_USERNAME` is also accepted). |
 | `DASHBOARD_PASSWORD` | Operator password. When empty it falls back to `UC_DASHBOARD_TOKEN`. Also remains a legacy static Dashboard bearer secret. |
-| `UC_DASHBOARD_TOKEN` | Shared Gateway bearer. Returned to the browser as `gateway_access_token` only after successful login. |
+| `UC_DASHBOARD_TOKEN` | Static service credential accepted by the Gateway and Dashboard automation. Never returned to browser login. |
 | `DASHBOARD_SESSION_TTL_SECONDS` | Signed-session lifetime, default 43200 (12 h), clamped 300–604800. |
 | `DASHBOARD_SESSION_SECRET` | Optional dedicated HMAC signing key; defaults to the login password. |
+| `DASHBOARD_GATEWAY_TOKEN_TTL_SECONDS` | Short-lived signed Gateway capability lifetime, default 900 (15 min), clamped 60–3600. Gateway and API must share this value/config. |
+| `UC_AUTH_REVOCATION_DIR` | Shared directory for the self-compacting `revoked-tokens.log` jti deny-list. Compose mounts the same `uc_auth_revocations` volume at `/var/lib/ultimateagents/auth-revocations` for API and Gateway; unset disables cross-process logout revocation (TTL still bounds capabilities). |
 
 **Default login:** the username defaults to `admin`. There is no hard-coded
 password in the repository: the password is `DASHBOARD_PASSWORD` when set and
@@ -401,14 +540,32 @@ Successful login returns:
 
 - `access_token`: a short-lived `ucs1.<payload>.<signature>` HMAC-SHA256
   session for Dashboard REST/SSE routes (no password in the payload).
-- `gateway_access_token`: the shared Gateway bearer (or `null` when the Gateway
-  is open), attached only to gRPC-Web calls.
+- `gateway_access_token`: a short-lived, gateway-scoped `ugw1.<payload>.<signature>`
+  HMAC capability (default 15 min), with `gateway_expires_in` /
+  `gateway_expires_at`. It is attached only to gRPC-Web calls and never exposes
+  the static `UC_DASHBOARD_TOKEN`.
 
 The browser stores them separately as `uc_dashboard_token` and
-`uc_gateway_token`; legacy single-token sessions still fall back to the old
-behavior. `GET /dashboard/api/auth/status` returns `{auth_required,
-authenticated}` for initial loading, and logout clears both values. Rotating
-the username, password, or signing secret invalidates existing sessions.
+`uc_gateway_token`, plus `uc_session_expires_at` and
+`uc_gateway_expires_at`. Before the Gateway deadline (one minute lead) the hook
+exchanges the live Dashboard session at `POST /dashboard/api/auth/gateway-token`
+for a fresh capability; failures retry every 15 seconds. Legacy single-token
+sessions still fall back to the old behavior, and an empty stored Gateway token
+with a live Dashboard session is upgraded on the next page load. `GET
+/dashboard/api/auth/status` returns `{auth_required, authenticated}` for initial
+loading, and logout clears all stored values. Rotating the username, password,
+or signing secret invalidates existing sessions and signed Gateway capabilities.
+Explicit logout also POSTs the Dashboard session and current signed Gateway
+capability to `/dashboard/api/auth/logout` (best-effort, `keepalive`). The API
+verifies both signatures and records only their random `jti` + expiry in
+`$UC_AUTH_REVOCATION_DIR/revoked-tokens.log` (no tokens/passwords) under a
+cross-process lock; each write atomically rewrites the log while pruning expired
+and malformed entries, returning
+`{"revoked": n}`. Dashboard REST checks the same list and the Rust Gateway
+reloads it when length/mtime changes, rejecting the revoked browser session on
+the next request without restart. Static automation credentials are never added
+to this list. If the directory is not configured/shared, logout still clears
+the browser and reports `revoked: 0`; the short TTL remains the fallback.
 
 The browser treats both `GET /dashboard/api/auth/status` and
 `POST /dashboard/api/auth/login` as bounded requests: each has a 10-second hard
@@ -423,9 +580,9 @@ a status failure, so it cannot bypass the login gate.
 Session expiry is tracked in epoch milliseconds from the login response's
 `expires_at` / `expires_in` (falling back to the `exp` in a legacy `ucs1`
 payload) and stored as `uc_session_expires_at`. When the deadline passes, the
-hook clears `uc_dashboard_token`, `uc_gateway_token` and the deadline and
-returns to the login screen with an expired-session notice; `getGatewayToken()`
-also refuses to attach an expired session's Gateway bearer. Logout performs the
-same cleanup. The signed session TTL covers browser REST/SSE (and the browser
-timer stops sending/using the capability), while the shared static Gateway
-bearer itself remains valid until `UC_DASHBOARD_TOKEN` is rotated.
+hook clears `uc_dashboard_token`, `uc_gateway_token`, both deadlines and returns
+to the login screen with an expired-session notice. `getGatewayToken()` refuses
+an expired capability independently and never falls back to the Dashboard
+session token in that case. Logout performs the same cleanup. The static
+service credential remains accepted by the Gateway for automation until
+rotated; browser sessions never receive it.

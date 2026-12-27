@@ -38,15 +38,19 @@ Honest limitations:
   belong to the gateway, so a shape-valid request can still be denied.
 * No caching: every call hits the bridge. A dashboard that polls the state
   endpoint adds bridge load; there is no local mirror to go stale.
-* The principal defaults to ``user``/``dashboard`` when the request omits it.
-  That is an attribution default, not an authorization: the gateway still
-  authorizes whatever principal it receives.
+* Every write acts as the configured dashboard operator
+  (``UC_OPERATOR_ID``, default ``operator``) with principal kind ``user``.
+  Caller-supplied principal fields are ignored: the gateway authorizes the
+  principal it receives, so accepting a claimed identity here would let a
+  holder of the shared dashboard credential borrow another principal's grants.
 """
 
 from __future__ import annotations
 
 import inspect
 import logging
+import math
+import os
 from collections.abc import Callable, Mapping
 from typing import Any, Optional
 
@@ -60,9 +64,11 @@ from ultimate_agents.proactive.watchdog_input import normalize_stall_report
 
 logger = logging.getLogger(__name__)
 
-#: Default principal for dashboard-originated actions. Overridable per request.
+#: Principal for dashboard-originated actions. Fixed by server configuration;
+#: never sourced from the request body.
 DEFAULT_PRINCIPAL_KIND = "user"
-DEFAULT_PRINCIPAL_ID = "dashboard"
+OPERATOR_ENV = "UC_OPERATOR_ID"
+DEFAULT_PRINCIPAL_ID = "operator"
 
 #: Proposal lifecycle tokens accepted as a list filter (gateway ``ProposalStatus``).
 PROPOSAL_STATUSES: tuple[str, ...] = (
@@ -86,13 +92,17 @@ AuthCheck = Callable[[Request], Optional[Response]]
 class _RequestError(ValueError):
     """A request this layer can reject on shape alone."""
 
-    def __init__(self, error: str, detail: str = "") -> None:
+    def __init__(self, error: str, detail: str = "", *, status_code: int = 400) -> None:
         super().__init__(detail or error)
         self.error = error
         self.detail = detail
+        self.status_code = status_code
 
     def response(self) -> JSONResponse:
-        return _bad_request(self.error, detail=self.detail)
+        return JSONResponse(
+            {"error": self.error, **({"detail": self.detail} if self.detail else {})},
+            status_code=self.status_code,
+        )
 
 
 def _bad_request(error: str, *, detail: str = "") -> JSONResponse:
@@ -151,13 +161,9 @@ async def _read_object(request: Request) -> dict[str, Any]:
 
 
 def _principal(body: Mapping[str, Any]) -> tuple[str, str]:
-    kind = body.get("principal_kind", DEFAULT_PRINCIPAL_KIND)
-    ident = body.get("principal_id", DEFAULT_PRINCIPAL_ID)
-    if not isinstance(kind, str) or not kind.strip():
-        raise _RequestError("invalid_principal", "principal_kind must be a non-empty string")
-    if not isinstance(ident, str) or not ident.strip():
-        raise _RequestError("invalid_principal", "principal_id must be a non-empty string")
-    return kind.strip(), ident.strip()
+    del body  # caller-claimed principal fields are deliberately not consulted
+    operator = (os.environ.get(OPERATOR_ENV) or "").strip() or DEFAULT_PRINCIPAL_ID
+    return DEFAULT_PRINCIPAL_KIND, operator
 
 
 def _optional_str(body: Mapping[str, Any], name: str) -> str | None:
@@ -246,7 +252,21 @@ def proposal_payload(body: Mapping[str, Any]) -> dict[str, Any]:
     confidence = body.get("confidence")
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
         raise _RequestError("invalid_confidence", "confidence must be a number in [0, 1]")
-    if not 0.0 <= float(confidence) <= 1.0:
+    try:
+        numeric_confidence = float(confidence)
+    except (OverflowError, ValueError) as exc:
+        raise _RequestError(
+            "invalid_confidence",
+            "confidence must be a finite number in [0, 1]",
+            status_code=422,
+        ) from exc
+    if not math.isfinite(numeric_confidence):
+        raise _RequestError(
+            "invalid_confidence",
+            "confidence must be a finite number in [0, 1]",
+            status_code=422,
+        )
+    if not 0.0 <= numeric_confidence <= 1.0:
         raise _RequestError("invalid_confidence", "confidence must be a number in [0, 1]")
     evidence = body.get("evidence")
     if not isinstance(evidence, list) or not all(isinstance(item, str) for item in evidence):
@@ -258,7 +278,7 @@ def proposal_payload(body: Mapping[str, Any]) -> dict[str, Any]:
         "kind": kind,
         "title": title,
         "rationale": rationale,
-        "confidence": float(confidence),
+        "confidence": numeric_confidence,
         "evidence": cleaned_evidence,
     }
     for name in ("case_id", "proposed_request", "project_id"):
@@ -279,15 +299,15 @@ def decision_payload(proposal_id: str, body: Mapping[str, Any]) -> dict[str, Any
     decision = body.get("decision")
     if decision not in ("approve", "reject"):
         raise _RequestError("invalid_decision", 'decision must be "approve" or "reject"')
+    principal_kind, principal_id = _principal(body)
     payload: dict[str, Any] = {
         "proposal_id": proposal_id,
         "decision": decision,
-        "by": _optional_str(body, "by") or DEFAULT_PRINCIPAL_ID,
+        "by": principal_id,
     }
     reason = _optional_str(body, "reason")
     if reason:
         payload["reason"] = reason
-    principal_kind, principal_id = _principal(body)
     payload["principal_kind"] = principal_kind
     payload["principal_id"] = principal_id
     return payload

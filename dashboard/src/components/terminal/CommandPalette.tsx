@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 /** One runnable palette entry. `keywords` widen the match without being shown. */
 export type PaletteCommand = {
@@ -24,10 +24,21 @@ export function filterPaletteCommands(commands: PaletteCommand[], query: string)
 }
 
 /**
+ * IME candidate-selection Enter/Escape must never execute or close the palette.
+ * `keyCode === 229` covers browsers that only expose the legacy composition flag.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper unit-tested beside its palette
+export function isComposingKeyboardEvent(
+  event: Pick<KeyboardEvent, "isComposing" | "keyCode">,
+): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
+/**
  * Ctrl+K command palette: a keyboard-first launcher for views and dashboard
  * actions. Arrow keys move, Enter runs, Escape closes; clicking the backdrop
- * also closes. Rendering is skipped entirely while closed, and the dialog is
- * remounted on each open so its query/selection state starts clean.
+ * also closes. The dialog traps Tab, restores focus to its opener on unmount,
+ * and exposes combobox/listbox/option semantics for assistive technology.
  */
 export function CommandPalette({
   open,
@@ -46,6 +57,11 @@ function PaletteDialog({ commands, onClose }: { commands: PaletteCommand[]; onCl
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const baseId = useId();
+  const listboxId = `${baseId}-listbox`;
+  const optionId = (index: number) => `${baseId}-option-${index}`;
 
   const filtered = useMemo(() => filterPaletteCommands(commands, query), [commands, query]);
   const safeIndex = Math.min(activeIndex, Math.max(filtered.length - 1, 0));
@@ -61,25 +77,58 @@ function PaletteDialog({ commands, onClose }: { commands: PaletteCommand[]; onCl
     };
   }, []);
 
+  // Keep the active option visible when the list scrolls.
+  useEffect(() => {
+    optionRefs.current[safeIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [safeIndex, filtered.length]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isComposingKeyboardEvent(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();
         return;
       }
+      if (event.key === "Tab") {
+        const root = dialogRef.current;
+        if (!root) return;
+        const focusables = Array.from(
+          root.querySelectorAll<HTMLElement>(
+            'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), [href], [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((element) => element.tabIndex >= 0);
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement;
+        if (!focusables.includes(active as HTMLElement)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setActiveIndex((index) => Math.min(index + 1, Math.max(filtered.length - 1, 0)));
+        setActiveIndex(Math.min(safeIndex + 1, Math.max(filtered.length - 1, 0)));
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
-        setActiveIndex((index) => Math.max(index - 1, 0));
+        setActiveIndex(Math.max(safeIndex - 1, 0));
         return;
       }
       if (event.key === "Enter") {
-        const command = filtered[Math.min(activeIndex, Math.max(filtered.length - 1, 0))];
+        const command = filtered[safeIndex];
         if (!command) return;
         event.preventDefault();
         command.run();
@@ -88,11 +137,12 @@ function PaletteDialog({ commands, onClose }: { commands: PaletteCommand[]; onCl
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filtered, activeIndex, onClose]);
+  }, [filtered, safeIndex, onClose]);
 
   return (
     <div className="terminal-palette-backdrop" role="presentation" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="terminal-palette"
         role="dialog"
         aria-modal="true"
@@ -109,17 +159,28 @@ function PaletteDialog({ commands, onClose }: { commands: PaletteCommand[]; onCl
           }}
           placeholder="命令 / 视图 / 操作…"
           aria-label="Command palette search"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={filtered.length > 0}
+          aria-controls={filtered.length > 0 ? listboxId : undefined}
+          aria-activedescendant={filtered.length > 0 ? optionId(safeIndex) : undefined}
           autoComplete="off"
         />
         {filtered.length === 0 ? (
           <div className="terminal-palette-empty">无匹配命令</div>
         ) : (
-          <ul className="terminal-palette-list" aria-label="Commands">
+          <ul id={listboxId} className="terminal-palette-list" role="listbox" aria-label="Commands">
             {filtered.map((command, index) => (
-              <li key={command.id}>
+              <li key={command.id} role="presentation">
                 <button
+                  ref={(node) => {
+                    optionRefs.current[index] = node;
+                  }}
+                  id={optionId(index)}
                   type="button"
-                  aria-current={index === safeIndex ? "true" : undefined}
+                  role="option"
+                  aria-selected={index === safeIndex}
+                  tabIndex={-1}
                   className={`terminal-palette-item${index === safeIndex ? " is-active" : ""}`}
                   onMouseEnter={() => setActiveIndex(index)}
                   onClick={() => {

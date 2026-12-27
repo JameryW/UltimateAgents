@@ -44,14 +44,18 @@ async def test_metrics_requires_auth_when_password_set(monkeypatch):
     assert isinstance(resp, JSONResponse)
     assert resp.status_code == 401
 
-    # Correct token passes (query-param form).
-    ok = await endpoint(_make_request(query=b"token=secret-pwd"))
-    assert not isinstance(ok, JSONResponse) or ok.status_code == 200
+    # Query credentials are restricted to the SSE stream.
+    refused = await endpoint(_make_request(query=b"token=secret-pwd"))
+    assert isinstance(refused, JSONResponse)
+    assert refused.status_code == 401
 
 
-async def test_metrics_open_when_no_password(monkeypatch):
+async def test_metrics_without_password_is_only_open_to_loopback(monkeypatch):
     monkeypatch.delenv("DASHBOARD_PASSWORD", raising=False)
     app = DashboardApp(orchestrator=MagicMock())
     endpoint = _metrics_endpoint(app)
-    resp = await endpoint(_make_request())
-    assert not isinstance(resp, JSONResponse) or resp.status_code == 200
+    remote = await endpoint(_make_request(host="10.0.0.1"))
+    assert isinstance(remote, JSONResponse)
+    assert remote.status_code == 503
+    local = await endpoint(_make_request(host="127.0.0.1"))
+    assert getattr(local, "status_code", None) == 200

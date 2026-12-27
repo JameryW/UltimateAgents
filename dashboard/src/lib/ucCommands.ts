@@ -63,6 +63,21 @@ export interface UcCommandResult {
   taskActionResult?: UcTaskActionResult;
 }
 
+/**
+ * Coding submissions require a concrete project scope. Reuse the selected
+ * task's project, otherwise ask for one; an empty answer means do not submit.
+ */
+export function resolveCommandSubmitProject(
+  selectedTaskId: string | null | undefined,
+  tasks: readonly { id: string; project_id: string }[],
+  promptForProject?: () => string | null,
+): string {
+  const selected = selectedTaskId ? tasks.find((task) => task.id === selectedTaskId) : undefined;
+  const fromTask = selected?.project_id?.trim() ?? "";
+  if (fromTask) return fromTask;
+  return (promptForProject?.() ?? "").trim();
+}
+
 const ACTIONS = new Set<UcAction>([
   "status",
   "tasks",

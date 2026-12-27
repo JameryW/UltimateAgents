@@ -191,10 +191,10 @@ pub async fn list_attention_with(
 
     let mut items: Vec<AttentionItemView> = governance
         .attention
-        .worklist(request.include_resolved, limit)
+        .worklist_all(request.include_resolved)
         .await
         .map_err(attention_error)?
-        .iter()
+        .into_iter()
         .filter(|item| {
             case_id
                 .as_deref()
@@ -202,7 +202,7 @@ pub async fn list_attention_with(
                 .unwrap_or(true)
         })
         .filter(|item| kind.map(|kind| item.kind == kind).unwrap_or(true))
-        .map(AttentionItemView::from_item)
+        .map(|item| AttentionItemView::from_item(&item))
         .collect();
     items.truncate(limit);
 
@@ -662,6 +662,44 @@ mod tests {
         assert_eq!(worklist.items[0].id, second.id);
         let superseded = governance.attention.get(&first.id).await.unwrap().unwrap();
         assert!(!superseded.is_open());
+    }
+
+    #[tokio::test]
+    async fn kind_filter_sees_matching_items_beyond_the_limit() {
+        let governance = plane().await;
+        let now = super::super::now();
+        for index in 0..50 {
+            let case = WorkCase::new(
+                format!("filter-human-{index}"),
+                "desc",
+                "proj",
+                CaseOrigin::manual(),
+                now,
+            );
+            let case_id = governance.cases.create_unique(case).await.unwrap().0.id.0;
+            raise_attention(&governance, raise(&case_id, "needs_human"))
+                .await
+                .unwrap();
+        }
+        let case = WorkCase::new("filter-blocked", "desc", "proj", CaseOrigin::manual(), now);
+        let blocked_case = governance.cases.create_unique(case).await.unwrap().0.id.0;
+        raise_attention(&governance, raise(&blocked_case, "blocked"))
+            .await
+            .unwrap();
+
+        let outcome = list_attention(
+            &governance,
+            crate::ultimate_coders::ListAttentionRequest {
+                include_resolved: false,
+                case_id: None,
+                kind: Some("blocked".to_string()),
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.items.len(), 1);
+        assert_eq!(outcome.items[0].case_id, blocked_case);
     }
 
     #[tokio::test]

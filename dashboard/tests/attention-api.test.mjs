@@ -292,7 +292,7 @@ test("the rendered worklist puts needs_human before every other kind", async () 
   // noDiscovery: the SSR assertions never need pre-bundling, and leaving the
   // dependency scan on races `close()` (same reason as the manifest panel test).
   const vite = await createServer({
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false },
     appType: "custom",
     optimizeDeps: { noDiscovery: true },
   });
@@ -327,7 +327,7 @@ test("the rendered offline and empty states are quiet, not error pages", async (
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const vite = await createServer({
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false },
     appType: "custom",
     optimizeDeps: { noDiscovery: true },
   });

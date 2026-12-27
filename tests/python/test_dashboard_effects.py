@@ -171,6 +171,53 @@ async def test_an_unknown_cursor_is_refused_not_paged_past(app_and_state):
     assert (await _payload(resp))["error"] == "Unknown cursor in this scope"
 
 
+async def test_stale_filter_runs_before_limit_and_total_counts_only_expired(app_and_state):
+    app, state = app_and_state
+    ledger = EffectLedger(state)
+    for index in range(3):
+        effect_id = f"eff_live_{index:02d}"
+        ledger.prepare(effect_id, kind="push-branch", request={"branch": effect_id})
+        ledger.mark_in_flight(effect_id, owner="w-live")
+        ledger.mark_unknown(effect_id, reason="lost response")
+        ledger.begin_reconcile(effect_id, owner="ops:live", lease_seconds=120)
+    expired = "eff_zzz_expired"
+    ledger.prepare(expired, kind="push-branch", request={"branch": "expired"})
+    ledger.mark_in_flight(expired, owner="w-expired")
+    ledger.mark_unknown(expired, reason="lost response")
+    ledger.begin_reconcile(expired, owner="ops:expired", lease_seconds=-1)
+
+    resp = await _endpoint(app)(
+        _request("status=RECONCILING&stale=1&limit=2")
+    )
+    payload = await _payload(resp)
+
+    assert resp.status_code == 200
+    assert [row["effect_id"] for row in payload["effects"]] == [expired]
+    assert payload["count"] == 1
+    assert payload["total"] == 1
+    assert payload["next_after"] is None
+
+
+async def test_effect_cursor_must_belong_to_the_queried_queue(app_and_state):
+    app, state = app_and_state
+    unknown = _seed(state, "unknown", EffectStatus.UNKNOWN)
+    live = _seed(state, "live", EffectStatus.RECONCILING, lease_seconds=120)
+    expired = _seed(state, "expired", EffectStatus.RECONCILING, lease_seconds=-1)
+
+    wrong_status = await _endpoint(app)(
+        _request(f"status=RECONCILING&stale=1&after={unknown}")
+    )
+    live_not_expired = await _endpoint(app)(
+        _request(f"status=RECONCILING&stale=1&after={live}")
+    )
+    wrong_queue = await _endpoint(app)(
+        _request(f"status=UNKNOWN&after={expired}")
+    )
+
+    for resp in (wrong_status, live_not_expired, wrong_queue):
+        assert resp.status_code == 400
+        assert (await _payload(resp))["error"] == "Unknown cursor in this scope"
+
 # ---------------------------------------------------------------------------
 # Over real HTTP (T52): the route is part of the authenticated surface, and the
 # acceptance criterion "unauthenticated call is refused like the other API
@@ -219,11 +266,11 @@ def test_a_bearer_token_opens_the_receipt_queue(monkeypatch, tmp_path):
     assert payload["effects"][0]["status"] == "UNKNOWN"
 
 
-def test_a_query_token_opens_the_receipt_queue(monkeypatch, tmp_path):
+def test_a_query_token_is_not_accepted_on_the_receipt_queue(monkeypatch, tmp_path):
     client, state = _http_client(monkeypatch, tmp_path, password="s3cret")
     _seed(state, "a", EffectStatus.UNKNOWN)
 
-    assert client.get("/dashboard/api/effects", params={"token": "s3cret"}).status_code == 200
+    assert client.get("/dashboard/api/effects", params={"token": "s3cret"}).status_code == 401
 
 
 def test_bad_pagination_is_a_400_over_http(monkeypatch, tmp_path):

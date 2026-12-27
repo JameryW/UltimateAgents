@@ -8,7 +8,7 @@
 
 UltimateAgents 是一个通用分布式 Agent 运行时，提供共享分层记忆，以及跨多个仓库的 Text、Semantic、AST 混合检索。同一套控制面同时承载软件交付、个人助理、研究与自动化任务。
 
-**在线预览：** [agents.jameryw.dev](https://agents.jameryw.dev/) · **运营 Dashboard：** [agents.jameryw.dev/#/dashboard](https://agents.jameryw.dev/#/dashboard)。产品首页提供完整中英文切换（默认中文，持久化 `中文 / EN` 开关）、明确的暗色/亮色主题切换（默认暗色）、真实功能截图导览、实时运行时卡片与工作流回放；运营 Dashboard 以 `UA` 品牌终端外壳呈现，暗色/亮色主题均可读化监控执行指挥台。
+**在线预览：** [agents.jameryw.dev](https://agents.jameryw.dev/) · **运营 Dashboard：** [agents.jameryw.dev/#/dashboard](https://agents.jameryw.dev/#/dashboard)。产品首页提供完整中英文切换（默认中文，持久化 `中文 / EN` 开关）、明确的暗色/亮色主题切换（默认暗色）、真实功能截图导览、可交互的企业治理控制台、实时运行时卡片与工作流回放；运营 Dashboard 以重新设计的原创 UA「上升连笔」图标为标识，暗色/亮色主题均可读化监控执行指挥台。
 
 默认 Docker 应用由 Web Dashboard、Rust Gateway、NATS 和 Python Worker 组成。oh-my-pi（OMP）扩展作为可选的本机终端入口，通过 `run-omp.sh` 单独使用。Python Worker/Sandbox 默认使用 [xAI Grok Build](https://github.com/xai-org/grok-build) 编程 Agent（`grok`）执行子任务，也支持 Claude Code、Codex、OpenCode、oh-my-pi、MiMo Code 和本地 harness。Rust 核心负责索引、检索、记忆和调度，并向 Dashboard 和 API 消费者推送实时任务事件。
 
@@ -16,7 +16,9 @@ UltimateAgents 是一个通用分布式 Agent 运行时，提供共享分层记�
 
 - **多种 Agent 模式**：按任务选择 `coding`（默认）、`personal`、`research` 或 `automation`。Agent kind 决定规划方式、默认行为与提示词框架，具体执行仍复用同一套 Gateway、Worker、Memory 和审计链路；Coding 保持向后兼容。
 - **DAG 任务编排**：将自然语言任务拆解为可观测节点，依赖完成后即可派发，并持续推送生命周期事件。
-- **产品首页和运营 Dashboard**：双语 `/` 页面（默认中文、`中文 / EN` 切换、带 Lightbox 的真实功能截图导览、实时运行时卡片与回放）展示产品能力和执行链；`#/dashboard` 以 `UA` 品牌的终端外壳提供任务、Worker、事件和调度视图，暗色与亮色主题均可读。
+- **产品首页和运营 Dashboard**：双语 `/` 页面（默认中文、`中文 / EN` 切换、带 Lightbox 的真实功能截图导览、企业治理控制台、实时运行时卡片与回放）展示产品能力和执行链；`#/dashboard` 以带有原创 UA「上升连笔」图标的终端外壳提供任务、Worker、事件和调度视图，暗色与亮色主题均可读。
+- **企业级解决方案 · 权限管控 + 知识库管理**：`企业方案 / Enterprise` 章节以两个并列支柱呈现企业治理。权限演练覆盖 `scale_workers` 的一次性人工审批、agent/worker 不可持有 `worker_scale` 的结构上限，以及按项目隔离的 `merge_grant`；知识演练覆盖证据门禁下的仓库知识晋升、拒绝晋升后保持 Attempt 可见范围，以及可锁定、取代、撤回的版本化知识页。每个场景都展示主体、请求、四步判定链、结论与原因，并明确标注为基于当前规则的能力示意，而非实时策略输出。控制台支持中英文、键盘操作、暗/亮主题、三步落地路径与减少动态效果；详见 [dashboard/README.md](dashboard/README.md#enterprise-solutions)。
+- **企业治理控制面（已实现）**：首页控制台的「打开企业治理控制台」现在进入真实鉴权管理界面 `#/dashboard/enterprise`。底层提供 16 项细粒度权限、7 个内置角色、持久化目录用户（PBKDF2 密码哈希与一次性临时密码）、目录用户默认拒绝的 REST 路由守卫、可按项目限定的知识权限、反越权与防自锁保护、按会话代数即时撤销以及脱敏且仅追加的审计日志。知识库实现草稿 → 独立评审 → 发布 → 归档/恢复的不可变修订历史、乐观并发、四眼评审和项目隔离；已发布修订通过仅检索已发布内容的词法检索 API 提供，并在既有检索 token 预算内注入同项目 Worker 上下文（`UC_ENTERPRISE_KB_CONTEXT=0` 可关闭）。目录用户有意限定为 REST-only，不会获得 Gateway capability。全部复用现有 `RuntimeState`，不新增服务或数据库；详见[架构与威胁边界设计](docs/architecture/enterprise-governance.md)。
 - **可选 OMP 扩展**：`run-omp.sh` 在 Docker 应用之外提供本机 `/uc` 命令和 LLM 工具。
 - **分布式 Worker**：Worker 通过 `WorkerService` 注册，发布心跳和能力声明，由 Gateway 按能力和负载调度；NATS 负责跨进程子任务分发。
 - **Rust 核心**：Engine、Task、Dashboard、Worker 服务统一提供 gRPC/gRPC-Web 接口，支持任务恢复、事件广播和内存 fallback。
@@ -46,6 +48,8 @@ UltimateAgents 将终端里的 Agent 变成可观测、可调度的执行平台�
 | 能力 | 展示内容 | 用户收益 |
 | --- | --- | --- |
 | 产品首页 | Runtime Surface、执行链和典型场景 | 从一个入口理解产品并进入真实执行路径 |
+| 企业治理控制台 | 权限管控与知识库管理两支柱、六个规则驱动的演练场景 | 在落地前看清最小权限、人工审批与证据优先的知识治理边界 |
+| 企业治理控制面 | `#/dashboard/enterprise` 中持久化用户/角色/审计与知识草稿/评审/发布工作流 | 在一个真实控制台运营最小权限访问与经评审的团队知识 |
 | 产品分层图 | Command、Control、Execution、Knowledge、Event 五层 | 看清入口、编排、Worker、上下文和结果回流如何连接 |
 | Dashboard 交互 | 提交任务、查看状态和实时事件 | 在浏览器中操作并观察执行 |
 | DAG 编排 | 规划器构建 DAG，Rust Gateway 派发就绪节点 | 复杂任务可拆解、追踪和恢复 |
@@ -191,9 +195,14 @@ UC 和 MetaInfer 必须以相同绝对路径访问已分配的真实、独占 Gi
 
 ![UltimateAgents 产品首页：亮色编辑风格主题](docs/screenshots/product-overview-light.png)
 
+![UltimateAgents 企业级解决方案：暗色主题下的权限管控与知识库管理双支柱治理控制台](docs/screenshots/product-enterprise-dark.png)
+
+![UltimateAgents 企业级解决方案：亮色主题下的知识库管理演练与落地路径（英文界面）](docs/screenshots/product-enterprise-light-en.png)
+
 - **实时运行时状态**：运行时卡片先探测 Dashboard API，再建立 gRPC-Web WatchTask 流，展示 Gateway 健康度、版本、已观察任务、事件流状态与快照时间；静态托管时不会虚报实时连接。
 - **真实产品实景导览**：首页展示五张来自真实运行界面的截图：实时点击定位、安全降级提示、操作员登录、统一登录错误反馈和执行指挥台。大图舞台与右侧「全部截图」导轨同步；箭头和导轨都能切换画面，点击舞台打开全尺寸 Lightbox（`←`/`→` 切换、`Esc` 关闭，并支持焦点锁定与恢复）。
-- **完整产品叙事**：四种 Agent 模式（编码、个人助理、研究、自动化）、六张能力卡片与实时决策工作室卡片、五层系统架构图、执行闭环、真实工作流回放时间线、四类应用场景和收尾行动入口。
+- **企业级解决方案**：第九个顶部导航入口 `企业方案` 打开以 **权限管控** 与 **知识库管理** 为双支柱的治理控制台。六个可点击演练场景把当前运行时规则映射为可见的主体、请求、四步判定链与结论：默认拒绝、主体上限、一次性人工审批、项目隔离、证据门禁、Attempt 隔离、修订绑定的版本化知识页及分阶段启用路径。两个支柱并列常显，每个场景支持键盘操作；脚注区分授权判定与知识真实性。控制台完整适配暗/亮主题，在 `≤1180px` 时切换为单列。
+- **完整产品叙事**：四种 Agent 模式（编码、个人助理、研究、自动化）、六张能力卡片与实时决策工作室卡片、企业治理控制台、五层系统架构图、执行闭环、真实工作流回放时间线、四类应用场景和收尾行动入口。
 - **中英文切换**：默认中文；顶部 `中文 / EN` 开关会切换整个产品页的全部文字（含截图标题、说明、运行时与回放状态）。选择持久化在 `localStorage`（`uc_product_language`），同步更新页面标题与 `<html lang>`；中文使用无衬线字体栈，英文恢复原版 Georgia 衬线标题。开关固定在可滚动导航之外，平板和手机上也始终可见。
 - **暗色 / 亮色主题**：产品页顶栏在语言开关旁提供**一个合并的圆形图标切换按钮**，显示当前主题图标（`☾` 暗色 / `☀` 亮色），点击后图标以旋转/缩放过渡到另一个主题；不显示可见文字，通过本地化的动作名称（`切换到亮色主题 / 切换到暗色主题`，英文 `Switch to light theme / Switch to dark theme`）与悬停提示保持清晰语义。首次访问始终默认暗色，不受系统配色影响；选择持久化在 `uc_dashboard_theme`，并与登录页、运营 Dashboard 共享。亮色主题采用独立的暖白纸感编辑风格，配色覆盖青绿、长春花蓝、杏橙、玫红、天蓝、青蓝、钴蓝、紫罗兰与琥珀：多层极光画布与着色玻璃顶栏、青绿/薰衣草/杏橙多色运行时卡片、四格着色指标条、更鲜明的按色调能力/实时卡片、带彩色顶条的场景卡片、按层与标签着色的系统架构图、青绿→蓝→紫→琥珀→玫红的五步流程节点、渐变高亮的回放条目与深青绿/紫/杏橙收尾 CTA。暗色主题同步获得更丰富的冷暖环境光、着色卡片与架构表面及更深邃的 CTA。截图导览保留深色设备外框，但主图、右侧全部缩略图与 Lightbox 会同步切换为对应的亮色真实界面截图。渐变标题、缓慢漂移的冷暖色晕、运行时卡片与 CTA 上缓慢环绕的锥形渐变光边、跟随鼠标的 Hero 极光、呼吸式流程标记/品牌/主题光晕、按钮流光与滚动入场动画增加层次，并全部在减少动态效果模式下关闭（触控不会触发鼠标极光）。手机端顶栏分为两行：第一行品牌 + 语言 + 合并主题按钮，第二行可横向滚动的导航链接。
 - **可读性与响应式布局**：主容器 1240px，说明正文 11.5–16px，操作按钮 46px 高；桌面截图导轨宽 372px，在 `≤1120px` 折叠为横向滚动的缩略图条；Hero 在 `1040px` 以下切换为单列。卡片、架构图、工作流、回放与 CTA 按新字号重新配比，中英文共用同一套响应式布局约束。
@@ -207,7 +216,7 @@ UC 和 MetaInfer 必须以相同绝对路径访问已分配的真实、独占 Gi
 
 执行指挥台集中展示 Gateway 健康状态、调度与队列、Worker 并行执行、失败模式与会话日志，并提供可收藏、刷新可恢复的深链接视图：`#/dashboard/tasks`、`#/dashboard/workers`、`#/dashboard/search`、`#/dashboard/memory`、`#/dashboard/logs`、`#/dashboard/inference`、`#/dashboard/realtime`。
 
-运营外壳针对暗色与亮色主题都做了可读性优化：60px 顶栏使用 `UA` 品牌标识与 12.5px 视图标签（窄桌面下标签轨道可平滑滚动）；共享面板、侧栏、底栏字号提升至 11.5–15px，命令栏 13.5px；命令栏与顾问侧栏加宽，指挥中心看板最大宽度 1320px，卡片主标题 18px，顾问列宽 300px，在 `1600×1000` 视口中完整呈现。任务输入区采用双列网格与 40px 控件（`1340px` 以下自动单列），Worker 空状态更大更清晰，实时决策工作室的遥测与决策微字号从 7–10px 提升到 11–12px。检索、记忆、日志、推理实验、待办、审批与效果收据统一采用 12px 圆角卡片、19px 标题、34–42px 主要控件和居中的虚线空状态。顶栏在所有屏幕尺寸、以及操作员登录页都提供**一个合并的圆形主题切换按钮**（显示当前主题图标 `☾` / `☀`，带本地化动作标签与悬停提示、旋转/缩放图标过渡，不显示可见文字）；首次访问始终默认暗色，不受系统配色影响，选择会持久化到 `uc_dashboard_theme` 并贯穿登录前后的界面。平板与手机保留原有紧凑触控外壳，同时获得可读字号、圆角卡片、更大的触控控件与自动换行的提示栏。平板与手机底部导航改为四个主视图加一个上下文式“更多”按钮，点击后打开带焦点管理的抽屉，集中展示其余七个视图。操作员登录页以及 `Ctrl/⌘ K` 命令面板、`?` 快捷键帮助层也采用更大的字号体系与毛玻璃卡片视觉。多彩动效层进一步加入呼吸式青绿/紫/蓝环境光、品牌字标渐变流光、按角色着色的概览卡片与彩色悬浮阴影、渐变激活控件、缓慢漂移的登录极光与按钮流光；所有动画在减少动态效果模式下关闭。
+运营外壳针对暗色与亮色主题都做了可读性优化：60px 顶栏使用重新设计的 UA「上升连笔」图标与 12.5px 视图标签（窄桌面下标签轨道可平滑滚动）；共享面板、侧栏、底栏字号提升至 11.5–15px，命令栏 13.5px；命令栏与顾问侧栏加宽，指挥中心看板最大宽度 1320px，卡片主标题 18px，顾问列宽 300px，在 `1600×1000` 视口中完整呈现。任务输入区采用双列网格与 40px 控件（`1340px` 以下自动单列），Worker 空状态更大更清晰，实时决策工作室的遥测与决策微字号从 7–10px 提升到 11–12px。检索、记忆、日志、推理实验、待办、审批与效果收据统一采用 12px 圆角卡片、19px 标题、34–42px 主要控件和居中的虚线空状态。顶栏在所有屏幕尺寸、以及操作员登录页都提供**一个合并的圆形主题切换按钮**（显示当前主题图标 `☾` / `☀`，带本地化动作标签与悬停提示、旋转/缩放图标过渡，不显示可见文字）；首次访问始终默认暗色，不受系统配色影响，选择会持久化到 `uc_dashboard_theme` 并贯穿登录前后的界面。平板与手机保留原有紧凑触控外壳，同时获得可读字号、圆角卡片、更大的触控控件与自动换行的提示栏。平板与手机底部导航改为四个主视图加一个上下文式“更多”按钮，点击后打开带焦点管理的抽屉，集中展示其余七个视图。操作员登录页以及 `Ctrl/⌘ K` 命令面板、`?` 快捷键帮助层也采用更大的字号体系与毛玻璃卡片视觉。多彩动效层进一步加入呼吸式青绿/紫/蓝环境光、品牌字标渐变流光、按角色着色的概览卡片与彩色悬浮阴影、渐变激活控件、缓慢漂移的登录极光与按钮流光；所有动画在减少动态效果模式下关闭。
 
 ![优化后的运营 Dashboard（亮色主题）](docs/screenshots/dashboard-overview-light.png)
 
@@ -228,9 +237,9 @@ UC 和 MetaInfer 必须以相同绝对路径访问已分配的真实、独占 Gi
 
 **默认登录：** 用户名默认为 `admin`；仓库中**没有硬编码密码**——设置了 `DASHBOARD_PASSWORD` 时使用它，否则使用部署的 `UC_DASHBOARD_TOKEN` 作为回退密码；两者都未配置时登录入口保持关闭。本地预览实例使用其自己的 `DASHBOARD_PASSWORD`，请勿在生产复用。生产环境 `agents.jameryw.dev` 目前沿用已有的 `UC_DASHBOARD_TOKEN` 作为回退密码，配置独立 `DASHBOARD_PASSWORD` 后即可切换。
 
-`POST /dashboard/api/auth/login` 以常量时间校验用户名和密码（错误统一返回通用提示），签发带过期时间的 HMAC-SHA256 `ucs1.…` 会话令牌，并在已配置时返回 Gateway 能力令牌。浏览器将签名会话保存在 `uc_dashboard_token`，将 Gateway bearer 保存在 `uc_gateway_token`；Dashboard REST/SSE 使用前者，gRPC-Web 使用后者。密码不会写入浏览器存储或会话令牌；退出登录会清除两者，修改用户名、密码或签名密钥会使已签发会话失效。`GET /dashboard/api/auth/status` 告知前端是否需要登录及当前凭证是否有效。
+`POST /dashboard/api/auth/login` 以常量时间校验用户名和密码（错误统一返回通用提示），签发带过期时间的 HMAC-SHA256 `ucs1.…` 会话令牌，以及独立作用域、短时有效的 `ugw1.…` Gateway 能力令牌（`DASHBOARD_GATEWAY_TOKEN_TTL_SECONDS`，默认 900 秒）。两者都携带随机 `jti`。浏览器将签名会话保存在 `uc_dashboard_token`，将 Gateway 能力保存在 `uc_gateway_token`；Dashboard REST/SSE 使用前者，gRPC-Web 使用后者。浏览器在到期前调用 `POST /dashboard/api/auth/gateway-token` 自动刷新，并在退出/会话过期时全部清除。显式退出还会调用 `POST /dashboard/api/auth/logout`，在跨进程锁保护下把两个 `jti` 记录到自动压缩的 `$UC_AUTH_REVOCATION_DIR/revoked-tokens.log`（原子替换并清理过期条目）；当 Dashboard API 与 Gateway 指向同一目录时（随附 Compose 已将 `uc_auth_revocations` 卷挂载给两者），下一次请求即刻拒绝且无需重启 Gateway。登录不再向浏览器返回密码或静态 `UC_DASHBOARD_TOKEN`；修改用户名、密码或签名密钥同样会使已签发的会话与 Gateway 能力失效。`GET /dashboard/api/auth/status` 告知前端是否需要登录及当前凭证是否有效。
 
-无状态客户端继续兼容：可将 `DASHBOARD_PASSWORD` / `UC_DASHBOARD_TOKEN` 作为 `Authorization: Bearer <secret>` 或 `?token=<secret>` 提交（SSE 与下载路由使用查询参数形式）。仅保存 `uc_dashboard_token` 的旧版浏览器会话在过期或主动退出前仍然有效。旧版优先级保持不变：Dashboard 本地 Bearer 鉴权中 `DASHBOARD_PASSWORD` 优先于 `UC_DASHBOARD_TOKEN`。
+无状态客户端继续兼容：可将 `DASHBOARD_PASSWORD` / `UC_DASHBOARD_TOKEN` 作为 `Authorization: Bearer <secret>` 提交；长期凭据不再接受出现在 URL 中。Gateway 使用与 Dashboard 相同的凭据/会话密钥验证签名浏览器能力，因此请同时向 Gateway 服务提供 `DASHBOARD_PASSWORD` 与 `DASHBOARD_SESSION_SECRET`（随附的 Compose 配置已同步）；静态服务 token 仍可用于自动化。旧版 Gateway 升级时应先升级 Gateway 再升级 Dashboard API。浏览器 REST/SSE 使用签名会话，EventSource 先通过 `POST /dashboard/api/stream/ticket` 将其换取 30 秒、一次性的 `?ticket=…` 流凭据。仅保存 `uc_dashboard_token` 的旧版浏览器会话在过期或主动退出前仍然有效。旧版优先级保持不变：Dashboard 本地 Bearer 鉴权中 `DASHBOARD_PASSWORD` 优先于 `UC_DASHBOARD_TOKEN`。
 
 localhost **不会**被隐式信任：仅为单用户本地部署设置 `UC_DASHBOARD_TRUST_LOCALHOST=1`；携带 `X-Forwarded-For`、`X-Real-IP`、`Forwarded` 或 `X-Forwarded-Host` 的请求不会绕过鉴权。`UC_DASHBOARD_ALLOW_OPEN_MUTATIONS=1` 是明确不安全的开发逃生口，绝不要用在可被访问的主机上。
 

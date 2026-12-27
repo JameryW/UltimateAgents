@@ -214,10 +214,11 @@ message DeleteMemoryResponse {}
 
 message SearchMemoryRequest {
     string query = 1;
-    string scope_type = 2;   // "project", "global", "all"
+    string scope_type = 2;   // "project", "task", "global", "all"
     string project_id = 3;
     uint32 max_results = 4;
     float min_score = 5;
+    string task_id = 6;      // required when scope_type == "task"
 }
 
 message SearchMemoryResponse {
@@ -1616,10 +1617,15 @@ message ListApprovalsRequest {
     uint32 limit = 2;
     // Page offset, for walking the whole history (an audit is not one page).
     uint32 offset = 3;
+    // Opaque cursor returned as next_cursor by the previous page. When set it
+    // takes precedence over offset, so state changes during a walk cannot shift
+    // records across page boundaries.
+    string cursor = 4;
 }
 
 message ListApprovalsResponse {
     repeated ApprovalProto approvals = 1;
+    string next_cursor = 2;
 }
 
 message DecideApprovalRequest {

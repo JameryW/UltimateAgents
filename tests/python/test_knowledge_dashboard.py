@@ -287,6 +287,17 @@ class TestAggregate:
         assert overview["evidence"]["total"] == 2
         assert overview["scanned"]["evidence"] == 2
 
+    def test_store_failures_propagate_instead_of_becoming_zero_counts(self):
+        class BrokenState:
+            def query(self, *args, **kwargs):
+                raise RuntimeError("store query failed")
+
+            def records(self, *args, **kwargs):
+                raise RuntimeError("store full scan failed")
+
+        with pytest.raises(RuntimeError, match="store query failed"):
+            aggregate_knowledge(BrokenState())
+
 
 class TestRendering:
     def test_overview_never_carries_captured_content(self, state):
@@ -352,14 +363,16 @@ def test_visibility_defaults_stay_attempt_scoped(state):
 # ── HTTP read surface (/dashboard/api/knowledge) ─────────────────────────
 
 
-def _request(query: str = "", host: str = "127.0.0.1") -> Request:
+def _request(
+    query: str = "", host: str = "127.0.0.1", headers: list[tuple[bytes, bytes]] | None = None
+) -> Request:
     return Request(
         {
             "type": "http",
             "method": "GET",
             "path": "/dashboard/api/knowledge",
             "query_string": query.encode(),
-            "headers": [],
+            "headers": headers or [],
             "client": (host, 12345),
         }
     )
@@ -425,6 +438,21 @@ async def test_knowledge_route_rejects_invalid_limit(dashboard_app):
         assert "Invalid limit" in resp.body.decode()
 
 
+async def test_knowledge_route_reports_store_failure_as_503(dashboard_app, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("knowledge store offline")
+
+    monkeypatch.setattr(
+        "ultimate_agents.knowledge.dashboard.aggregate_knowledge", unavailable
+    )
+    resp = await _endpoint(dashboard_app)(_request("task_id=t1"))
+
+    assert resp.status_code == 503
+    payload = json.loads(resp.body)
+    assert payload["error"] == "Knowledge state unavailable"
+    assert "total" not in payload
+
+
 async def test_knowledge_route_requires_auth_for_remote_clients(tmp_path, monkeypatch):
     monkeypatch.setenv("UC_RUNTIME_STATE_DIR", str(tmp_path / "runtime"))
     monkeypatch.setenv("DASHBOARD_PASSWORD", "s3cret")
@@ -434,8 +462,14 @@ async def test_knowledge_route_requires_auth_for_remote_clients(tmp_path, monkey
     denied = await endpoint(_request(host="10.0.0.5"))
     assert denied.status_code == 401
 
-    allowed = await endpoint(_request("token=s3cret", host="10.0.0.5"))
+    # Long-lived credentials travel in the Authorization header. The legacy
+    # query-token channel is scoped to the SSE stream only.
+    allowed = await endpoint(
+        _request(host="10.0.0.5", headers=[(b"authorization", b"Bearer s3cret")])
+    )
     assert allowed.status_code == 200
+    query_token = await endpoint(_request("token=s3cret", host="10.0.0.5"))
+    assert query_token.status_code == 401
 
     local = await endpoint(_request(host="127.0.0.1"))
     # Localhost is no longer an implicit bypass: the dashboard can be bound to

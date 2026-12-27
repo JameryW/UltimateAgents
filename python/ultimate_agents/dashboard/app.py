@@ -22,12 +22,16 @@ NATS integration (optional):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
+import ipaddress
 import json
 import logging
+import math
 import os
 import pathlib
 import re
+import secrets
 import threading
 import time
 from collections import deque
@@ -40,6 +44,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
+from ultimate_agents.dashboard.auth_revocation import AuthRevocationStore
 from ultimate_agents.dashboard.event_history import (
     EventHistoryUnavailableError,
     list_event_history,
@@ -58,11 +63,236 @@ from ultimate_agents.dashboard.workflows import (
 logger = logging.getLogger(__name__)
 _EVENT_FRACTIONAL_RE = re.compile(r"(\.\d+)(?=[+-]\d\d:?\d\d$|$)")
 
+# Login requests are tiny (a bounded username/password pair). Read no more than
+# this before handing bytes to the JSON parser, so unauthenticated callers
+# cannot make the server buffer an arbitrarily large body.
+LOGIN_MAX_BODY_BYTES = 64 * 1024
+LOGIN_MAX_FAILED_ATTEMPTS = 5
+LOGIN_FAILURE_WINDOW_SECONDS = 300.0
+LOGIN_MAX_TRACKED_CLIENTS = 1024
+
+# A stream ticket is a bearer capability for exactly one SSE connection. It is
+# short-lived and random, so it is safe to put in a URL where the long-lived
+# dashboard session token would otherwise be written to access logs.
+STREAM_TICKET_TTL_SECONDS = 30.0
+STREAM_TICKET_MAX_ENTRIES = 256
+
+
+class _RequestBodyTooLarge(Exception):
+    """The request body exceeded the endpoint's bounded read limit."""
+
+
+class _LoginAttemptLimiter:
+    """Bounded, thread-safe failed-login limiter keyed by client address.
+
+    State is capped both per key (the sliding window never retains more than
+    ``max_failures`` timestamps) and globally (at most ``max_tracked`` keys).
+    A successful login clears only that client's bucket.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_failures: int = LOGIN_MAX_FAILED_ATTEMPTS,
+        window_seconds: float = LOGIN_FAILURE_WINDOW_SECONDS,
+        max_tracked: int = LOGIN_MAX_TRACKED_CLIENTS,
+        clock: Any = None,
+    ) -> None:
+        self._max_failures = max(1, int(max_failures))
+        self._window = max(1.0, float(window_seconds))
+        self._max_tracked = max(1, int(max_tracked))
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._failures: dict[str, deque[float]] = {}
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self._window
+        for key in list(self._failures):
+            bucket = self._failures[key]
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if not bucket:
+                del self._failures[key]
+
+    def retry_after(self, key: str) -> int:
+        """Seconds until ``key`` may try again, or 0 while under the limit."""
+        now = float(self._clock())
+        with self._lock:
+            self._prune(now)
+            bucket = self._failures.get(key)
+            if bucket is None or len(bucket) < self._max_failures:
+                return 0
+            retry_at = bucket[0] + self._window
+            return max(1, int(math.ceil(retry_at - now)))
+
+    def record_failure(self, key: str) -> None:
+        now = float(self._clock())
+        with self._lock:
+            self._prune(now)
+            bucket = self._failures.get(key)
+            if bucket is None:
+                if len(self._failures) >= self._max_tracked:
+                    self._failures.pop(next(iter(self._failures)))
+                bucket = deque(maxlen=self._max_failures)
+                self._failures[key] = bucket
+            bucket.append(now)
+
+    def reset(self, key: str) -> None:
+        with self._lock:
+            self._failures.pop(key, None)
+
+
+class _StreamTicketStore:
+    """Short-lived single-use tickets for the SSE endpoint.
+
+    Only a digest of each random ticket is retained. ``consume`` removes the
+    entry even when it has expired, so a ticket can never be replayed. The map
+    is bounded and expired entries are pruned on issue/consume.
+    """
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = STREAM_TICKET_TTL_SECONDS,
+        max_entries: int = STREAM_TICKET_MAX_ENTRIES,
+        clock: Any = None,
+    ) -> None:
+        self.ttl_seconds = max(1.0, float(ttl_seconds))
+        self._max_entries = max(1, int(max_entries))
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._tickets: dict[str, float] = {}
+
+    @staticmethod
+    def _digest(ticket: str) -> str:
+        return hashlib.sha256(ticket.encode("utf-8")).hexdigest()
+
+    def _prune(self, now: float) -> None:
+        for digest in list(self._tickets):
+            if self._tickets[digest] <= now:
+                del self._tickets[digest]
+
+    def issue(self) -> tuple[str, int]:
+        ticket = secrets.token_urlsafe(32)
+        now = float(self._clock())
+        with self._lock:
+            self._prune(now)
+            if len(self._tickets) >= self._max_entries:
+                self._tickets.pop(next(iter(self._tickets)))
+            self._tickets[self._digest(ticket)] = now + self.ttl_seconds
+        return ticket, int(math.ceil(self.ttl_seconds))
+
+    def consume(self, ticket: str) -> bool:
+        if not isinstance(ticket, str) or not ticket or len(ticket) > 512:
+            return False
+        now = float(self._clock())
+        digest = self._digest(ticket)
+        with self._lock:
+            self._prune(now)
+            expires_at = self._tickets.pop(digest, None)
+        return expires_at is not None and expires_at > now
+
+
+async def _read_bounded_body(request: Request, max_bytes: int) -> bytes:
+    """Read at most ``max_bytes`` without trusting Content-Length alone."""
+    raw_length = request.headers.get("content-length")
+    if raw_length is not None:
+        try:
+            declared = int(raw_length.strip())
+        except ValueError:
+            declared = None
+        if declared is not None and declared > max_bytes:
+            raise _RequestBodyTooLarge
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise _RequestBodyTooLarge
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _cors_origins_from_env() -> list[str]:
+    """Explicit allowed origins only; never synthesize a wildcard default."""
+    raw = os.environ.get("UC_CORS_ORIGINS", "")
+    return [
+        origin.strip()
+        for origin in raw.split(",")
+        if origin.strip() and origin.strip() != "*"
+    ]
+
+
+def _is_loopback_host(host: str) -> bool:
+    """True only for literal loopback peers (plus Starlette's test alias).
+
+    ``testclient`` is the synthetic peer host used by Starlette's in-process
+    TestClient; real uvicorn connections carry a socket IP address.
+    """
+    if host in ("localhost", "testclient"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
 
 def _status_str(obj: Any) -> str:
     """Extract status string from an object with .status attribute."""
     s = obj.status
     return s.value if hasattr(s, "value") else str(s)
+
+
+def _lease_expired(record: dict[str, Any], now: float) -> bool:
+    """Whether an effect receipt carries a valid, elapsed lease deadline."""
+    raw = record.get("lease_until", 0)
+    if not raw:
+        return False
+    try:
+        return float(raw) <= now
+    except (TypeError, ValueError):
+        return False
+
+
+def _effect_scan_page(
+    state: Any,
+    namespace: str,
+    *,
+    after: str,
+    limit: int,
+    now: float,
+) -> tuple[list[dict[str, Any]], int]:
+    """Return one page of expired RECONCILING leases and the applicable total.
+
+    RuntimeState.query can only limit by key order; filtering its first page
+    in Python would turn a later expiry into an apparently empty queue. Walk
+    the complete RECONCILING key range in bounded pages, applying the lease
+    predicate before truncating to the requested page size.
+    """
+    selected: list[dict[str, Any]] = []
+    total = 0
+    cursor = after
+    while True:
+        page = state.query(
+            namespace,
+            status="RECONCILING",
+            after=cursor,
+            limit=1000,
+        )
+        if not page:
+            break
+        for record in page:
+            if not _lease_expired(record, now):
+                continue
+            total += 1
+            if len(selected) < limit:
+                selected.append(record)
+        if len(page) < 1000:
+            break
+        cursor = page[-1]["key"]
+    return selected, total
 
 
 def _unavailable(message: str, exc: Exception) -> JSONResponse:
@@ -194,7 +424,8 @@ class DashboardApp:
         ``DASHBOARD_PASSWORD`` or ``UC_DASHBOARD_TOKEN`` (whichever is set;
         the former wins when both are). Reads stay open unless a secret is
         configured, in which case every non-exempt request needs a
-        ``Bearer`` token or ``?token=``. Localhost is not trusted by
+        ``Bearer`` token (the SSE stream may exchange it for a short-lived
+        single-use ticket). Localhost is not trusted by
         default; set ``UC_DASHBOARD_TRUST_LOCALHOST=1`` to restore the
         legacy bypass, and note that it is ignored when a proxy header is
         present (a reverse proxy would otherwise launder remote clients
@@ -204,7 +435,7 @@ class DashboardApp:
 
     Usage:
         app = DashboardApp(orchestrator)
-        app.start(host="0.0.0.0", port=8080)
+        app.start(host="127.0.0.1", port=8080)
         # ...
         app.stop()
     """
@@ -245,6 +476,9 @@ class DashboardApp:
         # (set construction is loop-free; the per-client Queues are created in
         # _subscribe_sse inside the running loop — Py3.9 binds at construction).
         self._sse_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        # Subscriber queues whose bounded buffer overflowed since their last
+        # full snapshot. A dirty queue must be reconciled even while events flow.
+        self._sse_resync: set[asyncio.Queue[dict[str, Any]]] = set()
         # Process-wide (per DashboardApp) SSE cursor. Reusing per-connection
         # counters made distinct events share ids across reconnects.
         self._sse_event_seq = 0
@@ -276,25 +510,78 @@ class DashboardApp:
         # for this API. The static DASHBOARD_PASSWORD / UC_DASHBOARD_TOKEN
         # credentials remain valid for automation clients.
         self._login = DashboardLogin.from_env()
+        # Optional shared jti deny-list. Logout appends revocations here; the
+        # Gateway verifies the same file when UC_AUTH_REVOCATION_DIR is mounted.
+        self._auth_revocations = AuthRevocationStore.from_env()
         # Localhost is no longer trusted implicitly: any reachable host would
         # otherwise be a bypass once this app is bound to 0.0.0.0.
         self._trust_localhost = _env_flag("UC_DASHBOARD_TRUST_LOCALHOST")
         # Explicit, unsafe escape hatch for local development without a
         # secret. Mutations still fail closed when this is unset (the default).
         self._allow_open_mutations = _env_flag("UC_DASHBOARD_ALLOW_OPEN_MUTATIONS")
+        self._login_limiter = _LoginAttemptLimiter()
+        self._stream_tickets = _StreamTicketStore()
+        # Enterprise governance control plane: persistent directory users,
+        # RBAC and curated knowledge management over the shared RuntimeState.
+        # Lazily initialised so deployments that never use it keep booting even
+        # if the runtime-state database is temporarily unreachable.
+        self._enterprise_services: Any = None
+        self._enterprise_lock = threading.Lock()
         # Connect to Orchestrator's event emitter if available
         self.event_emitter = getattr(orchestrator, "event_emitter", None) if orchestrator else None
         self._setup_routes()
 
     # ── Auth ─────────────────────────────────────────────────────────
 
-    def _check_auth(self, request: Request, *, mutating: bool = False) -> JSONResponse | None:
+    def _get_enterprise_services(self) -> Any:
+        """Return the shared enterprise services, creating them at most once."""
+
+        services = self._enterprise_services
+        if services is not None:
+            return services
+        if not self._dashboard_password:
+            return None
+        with self._enterprise_lock:
+            if self._enterprise_services is not None:
+                return self._enterprise_services
+            from ultimate_agents.enterprise import EnterpriseServices, parse_session_ttl
+            from ultimate_agents.runtime_state import RuntimeState
+
+            state = RuntimeState()
+            owner = (
+                self._login.username
+                if self._login is not None
+                else (
+                    os.environ.get("DASHBOARD_USERNAME")
+                    or os.environ.get("UC_DASHBOARD_USERNAME")
+                    or "admin"
+                ).strip()
+                or "admin"
+            )
+            services = EnterpriseServices(
+                state,
+                owner_username=owner,
+                session_password=self._dashboard_password,
+                signing_secret=(os.environ.get("DASHBOARD_SESSION_SECRET") or "").strip() or None,
+                ttl_seconds=parse_session_ttl(os.environ.get("DASHBOARD_SESSION_TTL_SECONDS")),
+            )
+            self._enterprise_services = services
+            return services
+
+    def _check_auth(
+        self,
+        request: Request,
+        *,
+        mutating: bool = False,
+    ) -> JSONResponse | None:
         """Return a 401/503 JSON response if auth is required and fails.
 
         Auth logic:
         - Mutations fail closed when no secret is configured, unless
-          ``UC_DASHBOARD_ALLOW_OPEN_MUTATIONS`` explicitly opts out. Read
-          endpoints stay usable without a secret for monitoring.
+          ``UC_DASHBOARD_ALLOW_OPEN_MUTATIONS`` explicitly opts out.
+        - Without a secret, only direct loopback reads are open. A remote or
+          proxied caller is refused (503) instead of getting an unauthenticated
+          view of tasks, repositories or governance metadata.
         - With a secret set, checks run before the localhost bypass: a
           request carrying proxy headers is never treated as local, since
           the immediate peer is the proxy, not the caller.
@@ -303,45 +590,59 @@ class DashboardApp:
         - Accepted credentials are either a static ``DASHBOARD_PASSWORD`` /
           ``UC_DASHBOARD_TOKEN`` (constant-time compare) or a signed,
           unexpired browser session issued by ``POST /dashboard/api/auth/login``.
-          Both arrive as ``Authorization: Bearer <token>`` or ``?token=<token>``.
+          Callers present them as ``Authorization: Bearer <token>``. The SSE
+          endpoint additionally accepts its own single-use ticket
+          (``?ticket=...``); long-lived session tokens are never accepted in a
+          URL.
 
         Returns None on success, or a JSONResponse on failure.
         """
         if not self._dashboard_password:
-            if mutating and not self._allow_open_mutations:
-                return JSONResponse(
-                    {
-                        "error": "Dashboard auth is not configured",
-                        "detail": (
-                            "Set DASHBOARD_PASSWORD or UC_DASHBOARD_TOKEN before "
-                            "accepting task mutations"
-                        ),
-                    },
-                    status_code=503,
-                )
-            return None
+            if self._allow_open_mutations:
+                return None
+            if not mutating and self._is_direct_loopback(request):
+                return None
+            return JSONResponse(
+                {
+                    "error": "Dashboard auth is not configured",
+                    "detail": (
+                        "Set DASHBOARD_PASSWORD or UC_DASHBOARD_TOKEN before "
+                        "allowing remote reads or task mutations"
+                    ),
+                },
+                status_code=503,
+            )
 
         if self._localhost_bypass(request):
             return None
 
-        if self._credential_valid(self._presented_token(request)):
+        # The enterprise guard middleware already verified a directory-user
+        # session and attached its principal. Do not re-query storage here.
+        if getattr(request.state, "enterprise_principal", None) is not None:
+            return None
+
+        if self._credential_valid(
+            self._presented_token(request)
+        ):
             return None
 
         return JSONResponse(
             {
                 "error": "Unauthorized",
-                "detail": "Valid Bearer token or token query parameter required",
+                "detail": "Valid Bearer token required",
             },
             status_code=401,
         )
 
     @staticmethod
     def _presented_token(request: Request) -> str | None:
-        """Return exactly one credential: Bearer header wins over ?token=."""
+        """Return only the Authorization bearer; URL credentials are never auth."""
         auth_header = request.headers.get("authorization", "")
-        if auth_header[:7].lower() == "bearer ":
+        if "authorization" in request.headers:
+            if auth_header[:7].lower() != "bearer ":
+                return None
             return auth_header[7:].strip()
-        return request.query_params.get("token")
+        return None
 
     def _credential_valid(self, token: str | None) -> bool:
         if not token or not self._dashboard_password:
@@ -351,13 +652,40 @@ class DashboardApp:
                 return True
         except UnicodeEncodeError:
             return False
-        return bool(self._login is not None and self._login.verify_session(token) is not None)
+        if self._login is not None:
+            claims = self._login.verify_session_claims(token)
+            if claims is not None:
+                jti = claims.get("jti")
+                if (
+                    isinstance(jti, str)
+                    and self._auth_revocations is not None
+                    and self._auth_revocations.is_revoked(jti)
+                ):
+                    return False
+                return True
+        if token.startswith("uce1."):
+            try:
+                services = self._get_enterprise_services()
+                if services is not None and services.access.verify_session(token) is not None:
+                    return True
+            except Exception:
+                logger.warning("Enterprise session verification unavailable", exc_info=True)
+        return False
 
     def _localhost_bypass(self, request: Request) -> bool:
-        if not (self._trust_localhost and not self._has_proxy_headers(request)):
+        return self._trust_localhost and self._is_direct_loopback(request)
+
+    def _is_direct_loopback(self, request: Request) -> bool:
+        """True only for a non-proxied loopback peer.
+
+        A proxy on the same host connects from loopback, so forwarding headers
+        disqualify the request; otherwise a reverse proxy would launder every
+        remote client into a local one.
+        """
+        if self._has_proxy_headers(request):
             return False
         client_host = request.client.host if request.client else ""
-        return client_host in ("127.0.0.1", "::1", "localhost")
+        return _is_loopback_host(client_host)
 
     def _auth_status_payload(self, request: Request) -> dict[str, object]:
         if not self._dashboard_password:
@@ -387,18 +715,15 @@ class DashboardApp:
         """Configure FastAPI routes and middleware."""
         app = self._app
 
-        # CORS middleware — when auth is configured, restrict origins to
-        # UC_CORS_ORIGINS env var (defaulting to same-origin only when unset);
-        # otherwise allow all for local development.
-        if self._dashboard_password:
-            env_origins = os.environ.get("UC_CORS_ORIGINS", "")
-            cors_origins = [o.strip() for o in env_origins.split(",") if o.strip()]
-        else:
-            cors_origins = ["*"]
+        # CORS middleware — only explicit origins from UC_CORS_ORIGINS are
+        # allowed. Same-origin browser requests never need CORS headers, so the
+        # default (none configured) keeps the SPA/proxy working without
+        # granting arbitrary websites cross-origin access to the API.
+        cors_origins = _cors_origins_from_env()
         app.add_middleware(
             CORSMiddleware,
             allow_origins=cors_origins,
-            allow_methods=["GET", "POST"],
+            allow_methods=["GET", "POST", "PATCH", "DELETE"],
             allow_headers=["*"],
         )
 
@@ -423,6 +748,84 @@ class DashboardApp:
         from ultimate_agents.dashboard.realtime_api import mount_realtime_router
 
         mount_realtime_router(app)
+
+        # Enterprise governance: RBAC users/roles/audit and curated knowledge
+        # management. Directory-user sessions are default-deny on every other
+        # operational route; owner/static credentials retain historical access.
+        from ultimate_agents.dashboard.enterprise_api import mount_enterprise_router
+        from ultimate_agents.enterprise.route_policy import resolve_route_policy
+
+        mount_enterprise_router(app, get_services=self._get_enterprise_services)
+
+        @app.middleware("http")
+        async def enterprise_access_guard(request: Request, call_next):
+            token = self._presented_token(request)
+            if token and token.startswith("uce1."):
+                services = None
+                principal = None
+                try:
+                    services = self._get_enterprise_services()
+                    if services is not None:
+                        principal = await asyncio.to_thread(services.access.verify_session, token)
+                except Exception:
+                    logger.warning("Enterprise access guard could not verify session", exc_info=True)
+                if principal is not None:
+                    request.state.enterprise_principal = principal
+                    policy = resolve_route_policy(request.method, request.url.path)
+                    if policy.disposition == "deny":
+                        await asyncio.to_thread(
+                            services.audit.safe_append,
+                            actor=principal.id,
+                            action="access.route.denied",
+                            outcome="denied",
+                            resource_type="route",
+                            resource_id=request.url.path[:160],
+                            details={
+                                "method": request.method,
+                                "reason": "route_not_authorized",
+                            },
+                        )
+                        return JSONResponse(
+                            {
+                                "error": {
+                                    "code": "forbidden",
+                                    "message": "This route is not available to directory users",
+                                }
+                            },
+                            status_code=403,
+                            headers=_no_store_headers,
+                        )
+                    if policy.disposition == "allow":
+                        missing = next(
+                            (
+                                permission
+                                for permission in policy.permissions
+                                if not services.access.can(principal, permission)
+                            ),
+                            None,
+                        )
+                        if missing is not None:
+                            await asyncio.to_thread(
+                                services.access.record_denied,
+                                principal,
+                                missing,
+                                action="access.route.denied",
+                                resource_type="route",
+                                resource_id=request.url.path[:160],
+                                extra={"method": request.method},
+                            )
+                            return JSONResponse(
+                                {
+                                    "error": {
+                                        "code": "forbidden",
+                                        "message": "You do not have permission to perform this action",
+                                        "required_permission": missing,
+                                    }
+                                },
+                                status_code=403,
+                                headers=_no_store_headers,
+                            )
+            return await call_next(request)
 
         # Add X-Task-Version header to task mutation responses for conflict detection.
         # Dashboard clients should compare this with the version they last saw.
@@ -463,8 +866,32 @@ class DashboardApp:
                     headers=_no_store_headers,
                 )
             try:
-                body = await request.json()
+                raw_body = await _read_bounded_body(request, LOGIN_MAX_BODY_BYTES)
+            except _RequestBodyTooLarge:
+                return JSONResponse(
+                    {
+                        "error": {
+                            "code": "payload_too_large",
+                            "message": "Request body is too large",
+                        }
+                    },
+                    status_code=413,
+                    headers=_no_store_headers,
+                )
             except Exception:
+                return JSONResponse(
+                    {
+                        "error": {
+                            "code": "invalid_request",
+                            "message": "Request body must be valid JSON",
+                        }
+                    },
+                    status_code=400,
+                    headers=_no_store_headers,
+                )
+            try:
+                body = json.loads(raw_body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
                 return JSONResponse(
                     {
                         "error": {
@@ -510,8 +937,66 @@ class DashboardApp:
                     status_code=400,
                     headers=_no_store_headers,
                 )
-            session = login.login(username, password)
+            client_host = request.client.host if request.client else "unknown"
+            retry_after = self._login_limiter.retry_after(client_host)
+            if retry_after:
+                return JSONResponse(
+                    {
+                        "error": {
+                            "code": "too_many_attempts",
+                            "message": "Too many failed login attempts. Try again later.",
+                        }
+                    },
+                    status_code=429,
+                    headers={**_no_store_headers, "Retry-After": str(retry_after)},
+                )
+            enterprise_session = None
+            enterprise = None
+            try:
+                enterprise = self._get_enterprise_services()
+                if enterprise is not None:
+                    enterprise_session = await asyncio.to_thread(
+                        enterprise.access.authenticate, username, password
+                    )
+            except Exception:
+                logger.warning("Enterprise credential check unavailable", exc_info=True)
+            if enterprise_session is not None:
+                # Directory users authenticate against their own hashed
+                # credential and hold a generation-bound RBAC session. They do
+                # not receive the shared Gateway capability token: Gateway
+                # gRPC-Web access remains an owner/service credential.
+                session = {
+                    "authenticated": True,
+                    "username": enterprise_session["username"],
+                    "display_name": enterprise_session["display_name"],
+                    "access_token": enterprise_session["access_token"],
+                    "token_type": "bearer",
+                    "expires_in": enterprise_session["expires_in"],
+                    "expires_at": enterprise_session["expires_at"],
+                    "gateway_access_token": None,
+                    "auth_mode": "rbac",
+                }
+                await asyncio.to_thread(
+                    enterprise.audit.append,
+                    actor=enterprise_session["principal"].id,
+                    action="auth.login",
+                    resource_type="session",
+                    resource_id=enterprise_session["username"],
+                    details={"method": "directory_password", "auth_mode": "rbac"},
+                )
+            else:
+                session = login.login(username, password)
             if session is None:
+                self._login_limiter.record_failure(client_host)
+                if enterprise is not None:
+                    await asyncio.to_thread(
+                        enterprise.audit.safe_append,
+                        actor=f"login:{username.strip().lower()[:64] or 'anonymous'}",
+                        action="auth.login",
+                        outcome="denied",
+                        resource_type="session",
+                        details={"reason": "invalid_credentials"},
+                    )
                 return JSONResponse(
                     {
                         "error": {
@@ -522,12 +1007,128 @@ class DashboardApp:
                     status_code=401,
                     headers=_no_store_headers,
                 )
+            self._login_limiter.reset(client_host)
+            if enterprise_session is None and enterprise is not None:
+                await asyncio.to_thread(
+                    enterprise.audit.safe_append,
+                    actor=f"owner:{login.username}",
+                    action="auth.login",
+                    resource_type="session",
+                    resource_id=login.username,
+                    details={"method": "owner_password", "auth_mode": "owner"},
+                )
             return JSONResponse(session, headers=_no_store_headers)
 
         @app.get("/dashboard/api/auth/status")
         async def dashboard_auth_status(request: Request):
             """Tell the browser whether login is required and if its token is valid."""
             return JSONResponse(self._auth_status_payload(request), headers=_no_store_headers)
+
+        @app.post("/dashboard/api/auth/gateway-token")
+        async def dashboard_gateway_capability(request: Request):
+            """Exchange a valid browser session for a fresh short-lived Gateway capability."""
+            if (resp := self._check_auth(request)) is not None:
+                return resp
+            if getattr(request.state, "enterprise_principal", None) is not None:
+                return JSONResponse(
+                    {
+                        "error": {
+                            "code": "gateway_capability_owner_only",
+                            "message": (
+                                "Directory-user sessions use the RBAC-governed Dashboard API; "
+                                "the shared Gateway capability is reserved for the owner account"
+                            ),
+                        }
+                    },
+                    status_code=403,
+                    headers=_no_store_headers,
+                )
+            login = self._login
+            if login is None:
+                return JSONResponse(
+                    {
+                        "error": {
+                            "code": "auth_not_configured",
+                            "message": "Dashboard login is not configured",
+                        }
+                    },
+                    status_code=503,
+                    headers=_no_store_headers,
+                )
+            session_claims = login.verify_session_claims(self._presented_token(request))
+            session_id = (
+                str(session_claims["jti"])
+                if session_claims is not None and isinstance(session_claims.get("jti"), str)
+                else None
+            )
+            token, expires_at = await asyncio.to_thread(
+                login.issue_gateway_capability, session_id=session_id
+            )
+            return JSONResponse(
+                {
+                    "gateway_access_token": token,
+                    "gateway_token_type": "bearer",
+                    "expires_in": login.gateway_capability_ttl_seconds,
+                    "expires_at": expires_at,
+                },
+                headers=_no_store_headers,
+            )
+
+        @app.post("/dashboard/api/auth/logout")
+        async def dashboard_logout(request: Request):
+            """Revoke this browser session's jti and current Gateway capability."""
+            token = self._presented_token(request)
+            if not token or not self._credential_valid(token):
+                return JSONResponse(
+                    {
+                        "error": {
+                            "code": "unauthorized",
+                            "message": "Valid Bearer token required",
+                        }
+                    },
+                    status_code=401,
+                    headers=_no_store_headers,
+                )
+            login = self._login
+            store = self._auth_revocations
+            revoked = 0
+            if login is not None and store is not None:
+                session = login.verify_session_claims(token)
+                if session is not None:
+                    jti = session.get("jti")
+                    expires_at = session.get("exp")
+                    if (
+                        isinstance(jti, str)
+                        and isinstance(expires_at, int)
+                        and store.revoke(jti, expires_at)
+                    ):
+                        revoked += 1
+                try:
+                    body = await request.json()
+                except Exception:  # noqa: BLE001 - an empty/optional body is valid on logout
+                    body = None
+                if isinstance(body, dict):
+                    capability = body.get("gateway_access_token")
+                    claims = login.verify_gateway_capability(capability)
+                    if claims is not None:
+                        jti = claims.get("jti")
+                        expires_at = claims.get("exp")
+                        if (
+                            isinstance(jti, str)
+                            and isinstance(expires_at, int)
+                            and store.revoke(jti, expires_at)
+                        ):
+                            revoked += 1
+            if token.startswith("uce1."):
+                try:
+                    enterprise = self._get_enterprise_services()
+                    if enterprise is not None:
+                        revoked += await asyncio.to_thread(
+                            enterprise.access.logout_session, token
+                        )
+                except Exception:
+                    logger.warning("Enterprise logout revocation failed", exc_info=True)
+            return JSONResponse({"revoked": revoked}, headers=_no_store_headers)
 
         async def experiment_state():
             from ultimate_agents.runtime_state import RuntimeState
@@ -822,29 +1423,44 @@ class DashboardApp:
                 from ultimate_agents.effect_ledger import EffectLedger
 
                 ledger = EffectLedger(await experiment_state())
+                now = time.time()
                 if after:
-                    # A key cursor that names nothing would otherwise page a typo
-                    # into an empty page; the decisions route 400s on this and the
-                    # contract should not depend on which read surface it is.
+                    # A cursor must belong to the queue being paged: a typo, a
+                    # record from another status, or a stale cursor whose lease
+                    # was renewed is refused instead of silently skipping rows.
                     cursor = await asyncio.to_thread(ledger.state.get, ledger.namespace, after)
-                    if not cursor:
+                    cursor_in_scope = isinstance(cursor, dict) and cursor.get("status") == status
+                    if stale and cursor_in_scope:
+                        cursor_in_scope = _lease_expired(cursor, now)
+                    if not cursor_in_scope:
                         return JSONResponse(
                             {"error": "Unknown cursor in this scope"}, status_code=400
                         )
-                effects = await asyncio.to_thread(
-                    ledger.state.query,
-                    ledger.namespace,
-                    status=status,
-                    after=after,
-                    limit=limit,
-                )
-                stats = await asyncio.to_thread(ledger.state.statistics, ledger.namespace)
-                total = int((stats.get(status) or {}).get("count", 0))
+                if stale:
+                    effects, total = await asyncio.to_thread(
+                        _effect_scan_page,
+                        ledger.state,
+                        ledger.namespace,
+                        after=after,
+                        limit=limit,
+                        now=now,
+                    )
+                    has_more = total > len(effects)
+                else:
+                    effects = await asyncio.to_thread(
+                        ledger.state.query,
+                        ledger.namespace,
+                        status=status,
+                        after=after,
+                        limit=limit,
+                    )
+                    stats = await asyncio.to_thread(ledger.state.statistics, ledger.namespace)
+                    total = int((stats.get(status) or {}).get("count", 0))
+                    has_more = len(effects) == limit
             except ValueError:
                 return JSONResponse({"error": "Invalid pagination"}, status_code=400)
             except Exception as e:
                 return _unavailable("Effect ledger state unavailable", e)
-            now = time.time()
             rows = [
                 {
                     "effect_id": record.get("effect_id", ""),
@@ -852,19 +1468,16 @@ class DashboardApp:
                     "status": record.get("status", ""),
                     "owner": record.get("owner", ""),
                     "lease_until": record.get("lease_until", 0),
-                    "lease_expired": bool(record.get("lease_until"))
-                    and float(record.get("lease_until", 0)) <= now,
+                    "lease_expired": _lease_expired(record, now),
                     "updated_at": record.get("updated_at", 0),
                     "reason": record.get("reason", ""),
                     "request": record.get("request", {}),
                 }
                 for record in effects
             ]
-            if stale:
-                rows = [row for row in rows if row["lease_expired"]]
             next_after = (
-                effects[-1].get("effect_id")
-                if effects and len(effects) == limit
+                (effects[-1].get("effect_id") or effects[-1].get("key"))
+                if effects and has_more
                 else None
             )
             return JSONResponse(
@@ -1091,10 +1704,26 @@ class DashboardApp:
             (e.g., tasks submitted via gRPC) are streamed to the browser.
 
             Auth: respects the same DASHBOARD_PASSWORD gate as other endpoints.
-            Token can be passed as ``?token=<pwd>`` query parameter.
+            EventSource cannot attach headers, so exchange the normal
+            Authorization credential at ``POST /dashboard/api/stream/ticket``
+            for a short-lived single-use ``?ticket=...``. Long-lived session or
+            static tokens are never accepted in a URL.
             """
-            # Auth check for SSE — token must come via query param (no headers in EventSource)
-            if (resp := self._check_auth(request)) is not None:
+            # EventSource cannot set headers. A short-lived single-use ticket is
+            # the only URL credential; headers always win, and an invalid
+            # explicit ticket never falls back to a different credential.
+            query_params = getattr(request, "query_params", {}) or {}
+            if "authorization" not in request.headers and "ticket" in query_params:
+                if not self._stream_tickets.consume(query_params.get("ticket", "")):
+                    return JSONResponse(
+                        {
+                            "error": "Unauthorized",
+                            "detail": "Invalid or expired stream ticket",
+                        },
+                        status_code=401,
+                        headers=_no_store_headers,
+                    )
+            elif (resp := self._check_auth(request)) is not None:
                 return resp
 
             from sse_starlette.sse import EventSourceResponse
@@ -1126,7 +1755,10 @@ class DashboardApp:
                 # inside the running loop (Py3.9 binds Queues at construction);
                 # unregistered in finally even when sse-starlette cancels the
                 # generator on client disconnect — no subscriber leaks.
-                sse_queue = self._subscribe_sse() if self._nats_client is not None else None
+                # Always register, even before NATS is connected. If the
+                # background connect succeeds later, existing streams must
+                # already be in the fan-out set to receive live events.
+                sse_queue = self._subscribe_sse()
                 try:
                     while True:
                         if await request.is_disconnected():
@@ -1144,7 +1776,17 @@ class DashboardApp:
                         # _handle_nats_event (once per event); here we only emit
                         # to THIS client.
                         had_event = False
-                        if sse_queue is not None:
+                        resync_needed = sse_queue in self._sse_resync
+                        if resync_needed:
+                            # The subscriber missed events. Discard its stale
+                            # incremental backlog and reconcile from state now.
+                            while True:
+                                try:
+                                    sse_queue.get_nowait()
+                                except asyncio.QueueEmpty:
+                                    break
+                            self._sse_resync.discard(sse_queue)
+                        elif self._nats_client is not None:
                             try:
                                 # Wait for an event, but never beyond the next
                                 # reconciliation snapshot. Otherwise a fixed
@@ -1188,29 +1830,45 @@ class DashboardApp:
                                 pass
 
                         # No NATS — still need periodic iteration for snapshots
-                        if not had_event and self._nats_client is None:
+                        if not had_event and not resync_needed and self._nats_client is None:
                             await cancellable_sleep(0.2)
 
                         # Periodic full snapshot — incremental-first:
                         # Skip snapshot when events are flowing (client already
-                        # has state from incremental task_event messages). Only
-                        # send full snapshot during idle periods for
-                        # reconciliation.
-                        if not had_event:
-                            now = loop.time()
-                            if now - last_snapshot >= snapshot_interval:
-                                snapshot = self._get_full_snapshot()
-                                last_snapshot = now
-                                yield {
-                                    "id": self._next_sse_event_id(),
-                                    "event": "update",
-                                    "data": json.dumps(snapshot),
-                                }
+                        # has state from incremental task_event messages). A
+                        # queue overflow is different: the client is known to
+                        # have missed events, so the next tick reconciles
+                        # immediately even while traffic continues.
+                        now = loop.time()
+                        if resync_needed or (
+                            not had_event and now - last_snapshot >= snapshot_interval
+                        ):
+                            snapshot = await asyncio.to_thread(self._get_full_snapshot)
+                            last_snapshot = now
+                            yield {
+                                "id": self._next_sse_event_id(),
+                                "event": "update",
+                                "data": json.dumps(snapshot),
+                            }
                 finally:
-                    if sse_queue is not None:
-                        self._unsubscribe_sse(sse_queue)
+                    self._unsubscribe_sse(sse_queue)
 
             return EventSourceResponse(event_generator())
+
+        @app.post("/dashboard/api/stream/ticket")
+        async def create_stream_ticket(request: Request):
+            """Issue a short-lived, single-use SSE ticket after header auth.
+
+            Tickets contain no identity or session material; they are random
+            bearer capabilities consumed by GET /dashboard/api/stream only.
+            """
+            if (resp := self._check_auth(request)) is not None:
+                return resp
+            ticket, expires_in = self._stream_tickets.issue()
+            return JSONResponse(
+                {"ticket": ticket, "expires_in": expires_in},
+                headers=_no_store_headers,
+            )
 
         # ── Task Submit Endpoint ─────────────────────────────────
 
@@ -1381,7 +2039,7 @@ class DashboardApp:
             except Exception as e:
                 logger.error("Failed to submit task: %s", e, exc_info=True)
                 return JSONResponse(
-                    {"success": False, "error": str(e)},
+                    {"success": False, "error": "Task submission failed"},
                     status_code=500,
                 )
 
@@ -1573,7 +2231,7 @@ class DashboardApp:
             except Exception as e:
                 logger.error("flush_pending_tasks failed: %s", e, exc_info=True)
                 return JSONResponse(
-                    {"success": False, "error": f"Flush failed: {e}"},
+                    {"success": False, "error": "Flush pending tasks failed"},
                     status_code=500,
                 )
 
@@ -1709,7 +2367,7 @@ class DashboardApp:
             """List repositories available for file browsing."""
             if (resp := self._check_auth(request)) is not None:
                 return resp
-            return JSONResponse(self._get_repos_data())
+            return JSONResponse(await asyncio.to_thread(self._get_repos_data))
 
         @app.get("/dashboard/api/alerts")
         async def alerts_api(request: Request, limit: int = 100):
@@ -1717,10 +2375,16 @@ class DashboardApp:
             if (resp := self._check_auth(request)) is not None:
                 return resp
             clamped = max(1, min(int(limit), 1000))
+
+            def _read_alerts() -> tuple[list[dict], list[dict]]:
+                store = self._metrics.alert_store
+                return store.get_recent(limit=clamped), store.get_active()
+
+            alerts, active = await asyncio.to_thread(_read_alerts)
             return JSONResponse(
                 {
-                    "alerts": self._metrics.alert_store.get_recent(limit=clamped),
-                    "active": self._metrics.alert_store.get_active(),
+                    "alerts": alerts,
+                    "active": active,
                 }
             )
 
@@ -1743,7 +2407,7 @@ class DashboardApp:
             if (resp := self._check_auth(request)) is not None:
                 return resp
             minutes = max(1, min(minutes, 1440))  # clamp 1-1440min (24h)
-            samples = self._metrics.get_trend(minutes)
+            samples = await asyncio.to_thread(self._metrics.get_trend, minutes)
             return JSONResponse(
                 {
                     "trend": [
@@ -1765,7 +2429,7 @@ class DashboardApp:
             """List directory contents within a repository."""
             if (resp := self._check_auth(request)) is not None:
                 return resp
-            result = self._list_directory(repo_id, path)
+            result = await asyncio.to_thread(self._list_directory, repo_id, path)
             if result is None:
                 return JSONResponse(
                     {"error": "Repository not found", "repo_id": repo_id},
@@ -1785,7 +2449,7 @@ class DashboardApp:
                     {"error": "path query parameter is required"},
                     status_code=400,
                 )
-            result = self._read_file(repo_id, path)
+            result = await asyncio.to_thread(self._read_file, repo_id, path)
             if result is None:
                 return JSONResponse(
                     {"error": "Repository not found", "repo_id": repo_id},
@@ -1945,7 +2609,8 @@ class DashboardApp:
         except PermissionError:
             return {"error": "Permission denied"}
         except OSError as e:
-            return {"error": f"Read error: {e}"}
+            logger.warning("Repository file read failed: %s", type(e).__name__, exc_info=True)
+            return {"error": "Read error"}
 
         # Binary check: null bytes in first 8KB
         if b"\x00" in raw[:8192]:
@@ -2100,11 +2765,11 @@ class DashboardApp:
                 "components": components,
             }
         except Exception as e:
-            logger.warning("Failed to get engine health: %s", e)
+            logger.warning("Failed to get engine health: %s", e, exc_info=True)
             return {
                 "available": False,
                 "status": "error",
-                "error": str(e),
+                "error": "Engine health check failed",
                 "components": [],
             }
 
@@ -2347,14 +3012,14 @@ class DashboardApp:
 
     # ── Server Lifecycle ─────────────────────────────────────────
 
-    def start(self, host: str = "0.0.0.0", port: int = 8080) -> None:
+    def start(self, host: str = "127.0.0.1", port: int = 8080) -> None:
         """Start the dashboard server in a background thread.
 
         If a NATS client is configured, subscribes to ``uc.task.event``
         for real-time event streaming from the independent NATS consumer.
 
         Args:
-            host: Bind address (default: "0.0.0.0").
+            host: Bind address (default: "127.0.0.1").
             port: Bind port (default: 8080).
         """
         if self._thread is not None and self._thread.is_alive():
@@ -2402,6 +3067,7 @@ class DashboardApp:
 
     def _unsubscribe_sse(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
         self._sse_subscribers.discard(queue)
+        self._sse_resync.discard(queue)
 
     async def _connect_and_subscribe_nats(self) -> None:
         """Connect (if given a URL) and subscribe to dashboard NATS data.
@@ -2687,6 +3353,9 @@ class DashboardApp:
             except asyncio.QueueFull:
                 # Per-client backpressure: a stalled client drops events but
                 # no longer starves the others (old shared-queue behavior).
+                # Remember the gap so the next stream tick sends a full
+                # snapshot instead of pretending incremental state is intact.
+                self._sse_resync.add(q)
                 logger.warning(
                     "SSE client queue full, dropping event: %s",
                     event_dict.get("type"),

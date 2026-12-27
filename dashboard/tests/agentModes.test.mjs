@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { createServer } from "./vite-test-server.mjs";
 
 const dashboardRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 test("non-coding submit sends agent_kind to the dashboard REST composer", async () => {
   const vite = await createServer({
     root: dashboardRoot,
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false },
     appType: "custom",
   });
   const originalFetch = globalThis.fetch;
@@ -64,7 +64,7 @@ test("non-coding submit sends agent_kind to the dashboard REST composer", async 
 test("dashboard composer renders every built-in agent mode", async () => {
   const vite = await createServer({
     root: dashboardRoot,
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false },
     appType: "custom",
   });
   try {

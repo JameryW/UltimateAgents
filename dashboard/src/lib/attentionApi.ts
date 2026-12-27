@@ -60,6 +60,9 @@ export const MAX_PRIORITY = 255;
 /** Default page size for the worklist (the endpoint's own default is 100). */
 export const ATTENTION_PAGE_LIMIT = 100;
 
+/** Largest page the endpoint forwards to the gateway (its MAX_LIMIT is 500). */
+export const ATTENTION_MAX_LIMIT = 500;
+
 /** One worklist entry, normalised for rendering. */
 export interface AttentionItem {
   id: string;
@@ -94,6 +97,58 @@ export interface Capacity {
 export interface AttentionSnapshot {
   items: AttentionItem[];
   capacity: Capacity;
+  /**
+   * True when the server returned a full page, so older items may be hidden.
+   * The attention endpoint carries no total; the panel must not claim this is
+   * the whole worklist when a page was full.
+   */
+  possiblyTruncated: boolean;
+}
+
+/**
+ * Guard for async reads that race local mutations.
+ *
+ * Each read takes a ticket when it starts. A ticket is current only while no
+ * newer read has started and no local mutation has landed since it began, so
+ * a slow poll cannot overwrite a newer list or revert a recorded decision.
+ */
+export interface ReadGuard {
+  generation: number;
+  mutation: number;
+}
+
+export interface ReadTicket {
+  generation: number;
+  mutation: number;
+}
+
+export function createReadGuard(): ReadGuard {
+  return { generation: 0, mutation: 0 };
+}
+
+export function beginGuardedRead(guard: ReadGuard): ReadTicket {
+  guard.generation += 1;
+  return { generation: guard.generation, mutation: guard.mutation };
+}
+
+export function invalidateGuardedReads(guard: ReadGuard): void {
+  guard.mutation += 1;
+}
+
+export function guardedReadIsCurrent(guard: ReadGuard, ticket: ReadTicket): boolean {
+  return guard.generation === ticket.generation && guard.mutation === ticket.mutation;
+}
+
+/** Header badge for the worklist; a full page is a lower bound, never a total. */
+export function attentionBadgeLabel(
+  itemCount: number,
+  needsHumanCount: number,
+  truncated: boolean,
+): string {
+  if (truncated) {
+    return needsHumanCount > 0 ? `${needsHumanCount}+ need you` : `${itemCount}+`;
+  }
+  return needsHumanCount > 0 ? `${needsHumanCount} need you` : String(itemCount);
 }
 
 export interface ResolveRequest {
@@ -384,7 +439,15 @@ export function parseCapacity(value: unknown): Capacity {
 
 /** True when the failure means "the governance plane is not reachable". */
 export function isOffline(result: ApiResult<unknown>): boolean {
-  return !result.ok && (result.status === GOVERNANCE_OFFLINE_STATUS || result.status === 0);
+  if (result.ok) return false;
+  // A transport failure is offline. HTTP 503 is only the documented dead
+  // governance bridge when it carries the bridge's own token; other 503s
+  // (for example "Dashboard auth is not configured") are ordinary failures
+  // the panel must report instead of disguising them as an outage.
+  return (
+    result.status === 0 ||
+    (result.status === GOVERNANCE_OFFLINE_STATUS && result.error === "governance_unavailable")
+  );
 }
 
 function humanRank(item: AttentionItem): number {
@@ -468,18 +531,23 @@ export function formatAge(since: number, now: number = Date.now()): string {
 export async function fetchAttention(
   limit: number = ATTENTION_PAGE_LIMIT,
 ): Promise<ApiResult<AttentionSnapshot>> {
-  const page = Math.max(0, Math.trunc(limit));
+  const requested = Number.isFinite(limit) ? Math.trunc(limit) : ATTENTION_PAGE_LIMIT;
+  const page = Math.min(ATTENTION_MAX_LIMIT, Math.max(0, requested));
   const result = await requestJson(
     `/api/attention?include_resolved=false&limit=${page}`,
   );
   if (!result.ok) return result;
   const payload = asRecord(result.data);
   if (payload === null) return { ok: false, status: 502, error: "invalid_payload" };
+  if (!Array.isArray(payload.items)) {
+    return { ok: false, status: 502, error: "invalid_payload" };
+  }
   return {
     ok: true,
     data: {
       items: parseAttentionItems(payload.items),
       capacity: parseCapacity(payload.capacity),
+      possiblyTruncated: page > 0 && payload.items.length >= page,
     },
   };
 }

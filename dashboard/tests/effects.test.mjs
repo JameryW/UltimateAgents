@@ -133,7 +133,7 @@ async function renderList(props) {
   const React = (await import("react")).default;
   const { renderToStaticMarkup } = await import("react-dom/server");
   const vite = await createServer({
-    server: { middlewareMode: true },
+    server: { middlewareMode: true, hmr: false },
     appType: "custom",
     optimizeDeps: { noDiscovery: true },
   });

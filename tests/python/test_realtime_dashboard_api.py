@@ -11,8 +11,13 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 from ultimate_agents.dashboard import realtime_api
+from ultimate_agents.dashboard.app import DashboardApp
 from ultimate_agents.dashboard.realtime_api import (
+    MAX_DECIDE_BODY_BYTES,
+    PayloadTooLargeError,
+    _read_bounded_body,
     build_overview,
     decision_base_url,
     fetch_sessions,
@@ -23,8 +28,25 @@ from ultimate_agents.dashboard.realtime_api import (
     validate_decide_payload,
 )
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"payload"
-PNG_B64 = base64.b64encode(PNG).decode("ascii")
+# Real 8x8 images; structural validation deliberately rejects signature-only
+# fixtures because those can never be decoded by the decision service.
+PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGPUyNvHgA0wYRUdtBIA"
+    "DXkBZOfQxo4AAAAASUVORK5CYII="
+)
+JPEG_B64 = (
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYn"
+    "KSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo"
+    "KCgoKCgoKCj/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUF"
+    "BAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVW"
+    "V1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi"
+    "4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAEC"
+    "AxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVm"
+    "Z2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq"
+    "8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDl6KKK+7Pjz//Z"
+)
+WEBP_B64 = "UklGRh4AAABXRUJQVlA4TBEAAAAvB8ABAAdQt6LUt/+BiOh/AAA="
+PNG = base64.b64decode(PNG_B64)
 DECISION = {
     "decision_id": "dec-1",
     "model": "valen-cua-preview-v2",
@@ -52,7 +74,7 @@ class _Recorder:
 
 
 def test_service_base_urls_use_environment_and_trim_endpoint() -> None:
-    assert gateway_base_url({}) == "http://127.0.0.1:50052"
+    assert gateway_base_url({}) == "http://localhost:50052"
     assert gateway_base_url({"UC_MEDIA_GATEWAY_URL": "http://gw:50052/"}) == "http://gw:50052"
     assert decision_base_url({}) == "http://127.0.0.1:8088"
     assert (
@@ -85,12 +107,10 @@ def test_validate_decide_payload_accepts_png_raw_and_data_url() -> None:
     assert error is None and payload is not None
     assert payload["image_base64"] == PNG_B64
 
-    jpeg = base64.b64encode(b"\xff\xd8\xff\xe0test").decode("ascii")
-    payload, error = validate_decide_payload({"instruction": "click", "image_base64": jpeg})
+    payload, error = validate_decide_payload({"instruction": "click", "image_base64": JPEG_B64})
     assert error is None and payload is not None and payload["mime_type"] == "image/jpeg"
 
-    webp = base64.b64encode(b"RIFF\x10\x00\x00\x00WEBPVP8 ").decode("ascii")
-    payload, error = validate_decide_payload({"instruction": "click", "image_base64": webp})
+    payload, error = validate_decide_payload({"instruction": "click", "image_base64": WEBP_B64})
     assert error is None and payload is not None and payload["mime_type"] == "image/webp"
 
 
@@ -125,6 +145,118 @@ def test_validate_decide_payload_enforces_image_size_limit(monkeypatch: pytest.M
     assert error is not None
     assert error[0] == 413
     assert error[1] == "image_too_large"
+
+
+def test_validate_decide_payload_rejects_corrupt_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    pytest.importorskip("PIL")
+    for raw in (b"\x89PNG\r\n\x1a\n" + b"payload", PNG[:-12]):
+        payload, error = validate_decide_payload(
+            {"instruction": "click", "image_base64": base64.b64encode(raw).decode("ascii")}
+        )
+        assert payload is None and error is not None
+        assert error[0] == 400 and error[1] == "invalid_image"
+
+
+def test_validate_decide_payload_enforces_dimension_and_pixel_caps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("PIL")
+    monkeypatch.setattr(realtime_api, "MAX_IMAGE_PIXELS", 32)
+    payload, error = validate_decide_payload({"instruction": "click", "image_base64": PNG_B64})
+    assert payload is None and error is not None
+    assert error[0] == 413 and error[1] == "image_too_large"
+
+    monkeypatch.setattr(realtime_api, "MAX_IMAGE_PIXELS", 40_000_000)
+    monkeypatch.setattr(realtime_api, "MAX_IMAGE_DIMENSION", 4)
+    payload, error = validate_decide_payload({"instruction": "click", "image_base64": PNG_B64})
+    assert payload is None and error is not None
+    assert error[0] == 413 and error[1] == "image_too_large"
+
+
+def test_structural_image_validation_does_not_decode_pixels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    image_module = pytest.importorskip("PIL.Image")
+    fixtures = (
+        ("image/png", PNG_B64),
+        ("image/jpeg", JPEG_B64),
+        ("image/webp", WEBP_B64),
+    )
+    for mime, encoded in fixtures:
+        assert realtime_api._validate_image_structure(base64.b64decode(encoded), mime) is None
+
+    def fail_on_pixel_decode(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("structural validation must not materialize RGB pixels")
+
+    monkeypatch.setattr(image_module.Image, "load", fail_on_pixel_decode)
+    for mime, encoded in fixtures:
+        assert realtime_api._validate_image_structure(base64.b64decode(encoded), mime) is None
+
+
+@pytest.mark.asyncio
+async def test_bounded_body_rejects_declared_oversize_before_reading() -> None:
+    async def receive() -> dict[str, Any]:
+        raise AssertionError("declared oversize must be rejected before reading the body")
+
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/dashboard/api/realtime/decide",
+            "headers": [(b"content-length", str(MAX_DECIDE_BODY_BYTES + 1).encode("ascii"))],
+        },
+        receive,
+    )
+    with pytest.raises(PayloadTooLargeError):
+        await _read_bounded_body(request, MAX_DECIDE_BODY_BYTES)
+
+
+@pytest.mark.asyncio
+async def test_bounded_body_rejects_actual_chunked_oversize() -> None:
+    chunks = [b"a" * 4, b"b" * 4]
+
+    async def receive() -> dict[str, Any]:
+        return {
+            "type": "http.request",
+            "body": chunks.pop(0),
+            "more_body": bool(chunks),
+        }
+
+    request = Request(
+        {"type": "http", "method": "POST", "path": "/decide", "headers": []},
+        receive,
+    )
+    with pytest.raises(PayloadTooLargeError):
+        await _read_bounded_body(request, 5)
+
+
+@pytest.mark.asyncio
+async def test_bounded_body_accepts_within_limit() -> None:
+    chunks = [b"abc", b"def"]
+
+    async def receive() -> dict[str, Any]:
+        return {
+            "type": "http.request",
+            "body": chunks.pop(0),
+            "more_body": bool(chunks),
+        }
+
+    request = Request(
+        {"type": "http", "method": "POST", "path": "/decide", "headers": []},
+        receive,
+    )
+    assert await _read_bounded_body(request, 6) == b"abcdef"
+
+
+def test_decide_endpoint_returns_413_for_oversize_body() -> None:
+    with TestClient(_studio_app()) as client:
+        response = client.post(
+            "/dashboard/api/realtime/decide",
+            content=b"x" * (MAX_DECIDE_BODY_BYTES + 1),
+            headers={"content-type": "application/json"},
+        )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "payload_too_large"
 
 
 @pytest.mark.asyncio
@@ -176,6 +308,29 @@ async def test_build_overview_marks_unreachable_services_without_raising() -> No
     assert overview["gateway"]["error"] == "connection refused"
     assert overview["decision"]["reachable"] is False
     assert overview["decision"]["error"] == "HTTP 503"
+
+
+@pytest.mark.asyncio
+async def test_build_overview_forwards_model_load_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/realtime/health":
+            return httpx.Response(200, json={"status": "ok", "sessions": 0, "max_sessions": 64})
+        assert request.url.path == "/health"
+        return httpx.Response(
+            200,
+            json={
+                "status": "ok",
+                "loaded": False,
+                "model": "valen-cua-preview-v2",
+                "load_error": "CUDA out of memory while loading weights",
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        overview = await build_overview(client, "http://gw:50052", "http://model:8088")
+    assert overview["decision"]["reachable"] is True
+    assert overview["decision"]["loaded"] is False
+    assert overview["decision"]["load_error"] == "CUDA out of memory while loading weights"
 
 
 @pytest.mark.asyncio
@@ -278,6 +433,39 @@ async def test_proxy_decision_maps_timeouts_and_upstream_errors() -> None:
     assert result["error"]["code"] == "decision_failed"
     assert "CUDA out of memory" in result["error"]["message"]
 
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                429, json={"error": {"code": "inference_busy", "message": "queue full"}}
+            )
+        )
+    ) as client:
+        status, result = await proxy_decision(
+            client,
+            "http://model:8088",
+            {"instruction": "click", "image_base64": PNG_B64, "mime_type": "image/png"},
+            2.0,
+        )
+    assert status == 429
+    assert result["error"] == {"code": "decision_busy", "message": "queue full"}
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                400, json={"error": {"code": "invalid_request", "message": "not a decodable image"}}
+            )
+        )
+    ) as client:
+        status, result = await proxy_decision(
+            client,
+            "http://model:8088",
+            {"instruction": "click", "image_base64": PNG_B64, "mime_type": "image/png"},
+            2.0,
+        )
+    assert status == 400
+    assert result["error"]["code"] == "invalid_decision_request"
+    assert result["error"]["message"] == "not a decodable image"
+
 
 def _studio_app(auth_check: Any = None) -> FastAPI:
     app = FastAPI()
@@ -335,7 +523,10 @@ def test_studio_routes_return_projections_and_validate_requests() -> None:
 
 
 def test_studio_routes_use_dashboard_auth_check() -> None:
-    def deny(request: Any) -> JSONResponse:
+    modes: list[bool] = []
+
+    def deny(request: Any, *, mutating: bool = False) -> JSONResponse:
+        modes.append(mutating)
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
 
     with TestClient(_studio_app(auth_check=deny)) as client:
@@ -351,6 +542,31 @@ def test_studio_routes_use_dashboard_auth_check() -> None:
             )
             response = getattr(client, method)(path, **kwargs)
             assert response.status_code == 401, path
+    assert modes == [False, False, True]
+
+
+def test_decide_fails_closed_without_dashboard_secret() -> None:
+    class _AuthState:
+        _dashboard_password = None
+        _allow_open_mutations = False
+
+        @staticmethod
+        def _is_direct_loopback(request: Any) -> bool:
+            return True
+
+    state = _AuthState()
+
+    def real_check(request: Any, *, mutating: bool = False) -> JSONResponse | None:
+        return DashboardApp._check_auth(state, request, mutating=mutating)
+
+    with TestClient(_studio_app(auth_check=real_check)) as client:
+        assert client.get("/dashboard/api/realtime/overview").status_code == 200
+        response = client.post(
+            "/dashboard/api/realtime/decide",
+            json={"instruction": "click", "image_base64": PNG_B64},
+        )
+    assert response.status_code == 503
+    assert response.json()["error"] == "Dashboard auth is not configured"
 
 
 def test_mounting_keeps_flat_route_paths() -> None:

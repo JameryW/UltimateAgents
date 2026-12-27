@@ -138,20 +138,6 @@
   background: linear-gradient(90deg, rgba(8, 20, 23, .86), rgba(8, 15, 21, .84) 35%, rgba(14, 14, 27, .86) 72%, rgba(21, 18, 19, .84));
 }
 
-.home-page[data-theme="light"] .home-brand-mark {
-  border-color: rgba(13, 118, 96, .42);
-  background: linear-gradient(145deg, rgba(15, 132, 111, .15), rgba(103, 110, 232, .13));
-  color: #0a6252;
-  box-shadow: 0 0 20px rgba(20, 140, 130, .14);
-}
-
-.home-page[data-theme="dark"] .home-brand-mark {
-  border-color: rgba(124, 231, 207, .42);
-  background: linear-gradient(145deg, rgba(131, 233, 141, .17), rgba(113, 203, 242, .13));
-  color: #b7f6df;
-  box-shadow: 0 0 20px rgba(88, 214, 196, .14);
-}
-
 /* Runtime card: teal + lavender + apricot mesh ----------------------------- */
 .home-page[data-theme="light"] .home-runtime-card {
   border-color: rgba(34, 125, 153, .26);

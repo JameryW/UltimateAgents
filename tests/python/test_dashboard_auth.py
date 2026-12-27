@@ -83,11 +83,18 @@ async def test_task_mutations_fail_closed_without_a_configured_secret():
 
 
 @pytest.mark.asyncio
-async def test_reads_stay_open_without_a_secret():
+async def test_reads_open_without_a_secret_only_for_direct_loopback_clients():
     app = _app(orchestrator=None)
-    async with _client(app) as client:
-        response = await client.get("/dashboard/api/experiments")
-    assert response.status_code == 200
+    async with _client(app, client=REMOTE) as remote:
+        assert (await remote.get("/dashboard/api/experiments")).status_code == 503
+    async with _client(app, client=LOCAL) as local:
+        assert (await local.get("/dashboard/api/experiments")).status_code == 200
+    # A proxy on loopback is not the loopback operator: forwarding headers
+    # disqualify the local-read compatibility path.
+    async with _client(
+        app, client=LOCAL, headers={"X-Forwarded-For": "203.0.113.9"}
+    ) as proxied:
+        assert (await proxied.get("/dashboard/api/experiments")).status_code == 503
 
 
 @pytest.mark.asyncio
@@ -130,7 +137,8 @@ async def test_a_bearer_token_opens_submit_and_query_token_is_accepted(monkeypat
         response = await client.post(
             "/dashboard/api/tasks/submit?token=s3cret", json={"description": "build it"}
         )
-    assert response.status_code == 200
+    # Query-string credentials are never accepted on a mutation.
+    assert response.status_code == 401
 
     async with _client(app, headers={"Authorization": "Bearer wrong"}) as client:
         assert (

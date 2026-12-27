@@ -1,10 +1,14 @@
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import type { Theme } from "@/lib/themePreference";
+import { BrandMark } from "@/components/ui/brand-mark";
 import "../../styles/login.css";
 
 interface LoginScreenProps {
   onLogin: (username: string, password: string) => Promise<boolean>;
   loginError?: string | null;
+  /** Initial `/auth/status` probe failure; keeps the form on screen and retryable. */
+  statusError?: string | null;
+  onRetryStatus?: () => void;
   theme?: Theme;
   onSetTheme?: (theme: Theme) => void;
 }
@@ -33,28 +37,39 @@ function LockIcon() {
  * its own. The screen deliberately owns the full viewport (like the terminal
  * routes) so it does not depend on dashboard layout CSS having loaded.
  */
-export function LoginScreen({ onLogin, loginError, theme = "dark", onSetTheme }: LoginScreenProps) {
+export function LoginScreen({
+  onLogin,
+  loginError,
+  statusError,
+  onRetryStatus,
+  theme = "dark",
+  onSetTheme,
+}: LoginScreenProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [dismissedError, setDismissedError] = useState(false);
   const fieldId = useId();
   const usernameId = `${fieldId}-username`;
   const passwordId = `${fieldId}-password`;
   const errorId = `${fieldId}-error`;
-  const visibleError = dismissedError ? null : loginError;
+  const visibleError = dismissedError ? null : (statusError ?? loginError);
+  const canRetryStatus = Boolean(statusError && onRetryStatus);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
     const name = username.trim();
     if (!name || !password) return;
     setDismissedError(false);
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       await onLogin(name, password);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -70,7 +85,7 @@ export function LoginScreen({ onLogin, loginError, theme = "dark", onSetTheme }:
         <section className="uc-login-shell" aria-labelledby={`${fieldId}-title`}>
           <aside className="uc-login-brand">
             <div className="uc-login-brandline">
-              <span className="uc-login-mark" aria-hidden="true">UA</span>
+              <BrandMark className="uc-login-mark" />
               <div>
                 <strong>ULTIMATE<span>AGENTS</span></strong>
                 <small>GENERAL AGENT RUNTIME</small>
@@ -189,6 +204,19 @@ export function LoginScreen({ onLogin, loginError, theme = "dark", onSetTheme }:
                 <div className="uc-login-error" id={errorId} role="alert" aria-live="assertive">
                   <span aria-hidden="true">!</span>
                   <p>{visibleError}</p>
+                  {canRetryStatus && (
+                    <button
+                      type="button"
+                      className="uc-login-error-retry"
+                      onClick={() => {
+                        setDismissedError(false);
+                        onRetryStatus?.();
+                      }}
+                      disabled={submitting}
+                    >
+                      重试
+                    </button>
+                  )}
                 </div>
               )}
 

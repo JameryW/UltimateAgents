@@ -206,8 +206,14 @@ export function formatReplayDuration(durationMs: number | null): string {
     return "—";
   }
   if (durationMs < 1_000) return `${Math.round(durationMs)}ms`;
-  if (durationMs < 60_000) return `${(durationMs / 1_000).toFixed(1)}s`;
-  const minutes = Math.floor(durationMs / 60_000);
-  const seconds = Math.round((durationMs % 60_000) / 1_000);
-  return `${minutes}m ${seconds.toString().padStart(2, "0")}s`;
+  // Round once at total-second precision, then decompose, so 59.96s carries
+  // into 1m 00s (and 59m 59.6s into 1h 00m 00s) instead of showing "60".
+  const totalSeconds = Math.round(durationMs / 1_000);
+  if (totalSeconds < 60) return `${(durationMs / 1_000).toFixed(1)}s`;
+  const hours = Math.floor(totalSeconds / 3_600);
+  const minutes = Math.floor((totalSeconds % 3_600) / 60);
+  const seconds = totalSeconds % 60;
+  const pad = (value: number) => String(value).padStart(2, "0");
+  if (hours > 0) return `${hours}h ${pad(minutes)}m ${pad(seconds)}s`;
+  return `${minutes}m ${pad(seconds)}s`;
 }

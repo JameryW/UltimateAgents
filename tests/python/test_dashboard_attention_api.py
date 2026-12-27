@@ -20,6 +20,12 @@ from ultimate_agents.dashboard.attention_api import TOKEN_ENV, router
 
 _UNSET = object()
 
+
+@pytest.fixture(autouse=True)
+def _clean_operator_identity(monkeypatch):
+    monkeypatch.delenv("UC_OPERATOR_ID", raising=False)
+
+
 CAPACITY = {
     "worker_slots_total": 8,
     "worker_slots_busy": 5,
@@ -283,14 +289,14 @@ def test_resolve_forwards_the_human_decision_and_returns_the_item() -> None:
     assert client.calls == [
         (
             "attention.resolve",
-            {
-                "attention_id": "att-human",
-                "resolution_kind": "human_decision",
-                "principal_kind": "user",
-                "principal_id": "alice",
-                "by": "alice",
-                "detail": "release/2.0",
-            },
+                {
+                    "attention_id": "att-human",
+                    "resolution_kind": "human_decision",
+                    "principal_kind": "user",
+                    "principal_id": "operator",
+                    "by": "operator",
+                    "detail": "release/2.0",
+                },
         )
     ]
 
@@ -308,11 +314,12 @@ def test_resolve_defaults_the_principal_to_the_dashboard() -> None:
         (
             "attention.resolve",
             {
-                "attention_id": "att-human",
-                "resolution_kind": "automatic",
-                "principal_kind": "user",
-                "principal_id": "dashboard",
-            },
+                    "attention_id": "att-human",
+                    "resolution_kind": "automatic",
+                    "principal_kind": "user",
+                    "principal_id": "operator",
+                    "by": "operator",
+                },
         )
     ]
 

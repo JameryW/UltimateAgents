@@ -376,7 +376,14 @@ async def request_approval(request: Request) -> Any:
         approval_id = str(approval.get("id") or "").strip()
         if approval_id:
             _promoter().submit(approval_id, {"tool": approval.get("tool", "")})
-    return {"approval": approval}
+    result: dict[str, Any] = {"approval": approval}
+    # Pass the gateway's idempotency outcome through unchanged. The UI must not
+    # announce a new human request when the gateway returned an existing
+    # (possibly already decided or expired) approval for the same request ID.
+    created = reply.get("created")
+    if isinstance(created, bool):
+        result["created"] = created
+    return result
 
 
 @router.post("/api/approvals/{approval_id}/decide")
@@ -490,14 +497,24 @@ async def export_approvals(
         payload["state"] = normalized
 
     rows: list[Mapping[str, Any]] = []
+    seen_ids: set[str] = set()
     truncated = False
     offset = 0
-    for _page in range(EXPORT_MAX_PAGES):
+    cursor = ""
+    cursor_mode = False
+    for page_index in range(EXPORT_MAX_PAGES):
+        page_payload: dict[str, Any] = {
+            **payload,
+            "limit": EXPORT_PAGE_SIZE,
+            "offset": offset,
+        }
+        if page_index == 0 or cursor_mode:
+            page_payload["cursor"] = cursor
         try:
             reply = await _call_governance(
                 request,
                 OP_APPROVAL_LIST,
-                {**payload, "limit": EXPORT_PAGE_SIZE, "offset": offset},
+                page_payload,
             )
         except _GatewayUnavailableError:
             return _unavailable(OP_APPROVAL_LIST)
@@ -508,7 +525,28 @@ async def export_approvals(
         page = reply.get("approvals")
         if not isinstance(page, list):
             return JSONResponse({"error": "invalid_gateway_reply"}, status_code=502)
-        rows.extend(entry for entry in page if isinstance(entry, Mapping))
+        for entry in page:
+            if not isinstance(entry, Mapping):
+                continue
+            approval_id = entry.get("id")
+            if isinstance(approval_id, str) and approval_id:
+                if approval_id in seen_ids:
+                    continue
+                seen_ids.add(approval_id)
+            rows.append(entry)
+
+        # New gateways return a stable opaque cursor: state changes during the
+        # walk cannot make the next page skip a record (offset paging can).
+        # Older gateways serialize neither key; fall back to offset paging so
+        # a mixed-version rollout remains functional.
+        has_cursor_field = "next_cursor" in reply
+        next_cursor = reply.get("next_cursor")
+        if isinstance(next_cursor, str) and next_cursor:
+            cursor_mode = True
+            cursor = next_cursor
+            continue
+        if cursor_mode or has_cursor_field:
+            break
         if len(page) < EXPORT_PAGE_SIZE:
             break
         offset += EXPORT_PAGE_SIZE

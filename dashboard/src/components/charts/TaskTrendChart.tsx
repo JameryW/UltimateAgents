@@ -4,6 +4,8 @@ import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/ui/empty-state";
 
+/* eslint-disable react-refresh/only-export-components -- exported pure helper is unit-tested */
+
 interface TaskTrendChartProps {
   tasks: TasksData;
   eventLog: DashboardEvent[];
@@ -25,33 +27,61 @@ function toBucketKey(ts: number, range: TimeRange): string {
 }
 
 function formatBucketLabel(key: string, range: TimeRange): string {
+  if (range === "7d") {
+    const [year, month, day] = key.split("-").map(Number);
+    const localDay = new Date(year!, (month ?? 1) - 1, day ?? 1);
+    return localDay.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  }
   const d = new Date(key);
-  if (range === "7d") return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " +
     d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-function bucketEvents(events: DashboardEvent[], range: TimeRange): { name: string; submitted: number; completed: number; failed: number }[] {
+/**
+ * Build the chart's fixed-width buckets in local time. The window starts at
+ * the beginning of the oldest bucket (never a rolling cutoff that creates an
+ * extra partial bucket), and events outside [oldest bucket start, now] are
+ * ignored rather than inserted as new bars.
+ */
+export function buildTaskTrendBuckets(
+  events: readonly DashboardEvent[],
+  range: TimeRange,
+  now = Date.now(),
+): { name: string; submitted: number; completed: number; failed: number }[] {
   const hours = TIME_RANGE_HOURS[range];
-  const now = Date.now();
-  const cutoff = now - hours * 3600 * 1000;
   const buckets: Record<string, { submitted: number; completed: number; failed: number }> = {};
-  const bucketMs = range === "7d" ? 24 * 3600 * 1000 : 3600 * 1000;
-  // ponytail: 7d = 7 daily buckets, other ranges = hourly buckets matching hours count
-  const bucketCount = range === "7d" ? 7 : hours;
-  for (let i = bucketCount - 1; i >= 0; i--) {
-    const ts = now - i * bucketMs;
-    const key = toBucketKey(ts, range);
-    buckets[key] = { submitted: 0, completed: 0, failed: 0 };
+  const nowDate = new Date(now);
+  const bucketStarts: Date[] = [];
+  if (range === "7d") {
+    const today = new Date(nowDate);
+    today.setHours(0, 0, 0, 0);
+    for (let i = 6; i >= 0; i--) {
+      const day = new Date(today);
+      day.setDate(today.getDate() - i);
+      bucketStarts.push(day);
+    }
+  } else {
+    const currentHour = new Date(nowDate);
+    currentHour.setMinutes(0, 0, 0);
+    for (let i = hours - 1; i >= 0; i--) {
+      const hour = new Date(currentHour);
+      hour.setHours(currentHour.getHours() - i);
+      bucketStarts.push(hour);
+    }
   }
+  for (const start of bucketStarts) {
+    buckets[toBucketKey(start.getTime(), range)] = { submitted: 0, completed: 0, failed: 0 };
+  }
+  const cutoff = bucketStarts[0]!.getTime();
   for (const ev of events) {
     const ts = new Date(ev.timestamp).getTime();
-    if (isNaN(ts) || ts < cutoff) continue;
+    if (isNaN(ts) || ts < cutoff || ts > now) continue;
     const key = toBucketKey(ts, range);
-    if (!buckets[key]) buckets[key] = { submitted: 0, completed: 0, failed: 0 };
-    if (ev.type === "task_submitted" || ev.type === "subtask_assigned") buckets[key].submitted++;
-    if (ev.type === "task_completed" || ev.type === "subtask_completed") buckets[key].completed++;
-    if (ev.type === "subtask_failed" || ev.type === "task_failed") buckets[key].failed++;
+    const bucket = buckets[key];
+    if (!bucket) continue;
+    if (ev.type === "task_submitted" || ev.type === "subtask_assigned") bucket.submitted++;
+    if (ev.type === "task_completed" || ev.type === "subtask_completed") bucket.completed++;
+    if (ev.type === "subtask_failed" || ev.type === "task_failed") bucket.failed++;
   }
   return Object.entries(buckets)
     .sort(([a], [b]) => a.localeCompare(b))
@@ -66,7 +96,7 @@ const PADDING = { top: 8, right: 8, bottom: 28, left: 28 };
 export function TaskTrendChart({ tasks, eventLog, stale }: TaskTrendChartProps) {
   const [range, setRange] = useState<TimeRange>("24h");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const trendData = useMemo(() => bucketEvents(eventLog, range), [eventLog, range]);
+  const trendData = useMemo(() => buildTaskTrendBuckets(eventLog, range), [eventLog, range]);
   const statusCounts = tasks.available ? tasks.status_counts : {};
   const total = tasks.available ? tasks.total : 0;
   const maxVal = useMemo(() => Math.max(1, ...trendData.map((d) => d.submitted + d.completed + d.failed)), [trendData]);

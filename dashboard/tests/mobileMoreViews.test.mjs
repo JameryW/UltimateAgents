@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { createServer } from "./vite-test-server.mjs";
 
 const dashboardRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -48,7 +48,7 @@ function mobileNavMarkup(html) {
 }
 
 test("compact navigation shows four primary views plus a More tab", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { TerminalDashboard } = await vite.ssrLoadModule("/src/components/terminal/TerminalDashboard.tsx");
     const html = renderToStaticMarkup(React.createElement(TerminalDashboard, {
@@ -61,16 +61,16 @@ test("compact navigation shows four primary views plus a More tab", async () => 
     for (const label of ["概览", "任务", "工作节点", "实时决策", "更多"]) {
       assert.ok(mobile.includes(`</span>${label}`), `primary nav should show ${label}`);
     }
-    for (const secondary of ["检索", "记忆", "日志", "推理实验", "待办", "审批", "收据"]) {
+    for (const secondary of ["企业治理", "检索", "记忆", "日志", "推理实验", "待办", "审批", "收据"]) {
       assert.ok(!mobile.includes(`</span>${secondary}`), `secondary view ${secondary} belongs in More, not the primary row`);
     }
     assert.match(mobile, /class="terminal-mobile-more"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="terminal-more-sheet"[^>]*aria-label="更多视图"/);
     assert.match(mobile, /aria-current="page"/);
 
-    // The desktop tab strip still exposes all 11 destinations directly.
+    // The desktop tab strip still exposes all 12 destinations directly.
     const tabs = html.match(/<nav class="terminal-tabs"[\s\S]*?<\/nav>/)?.[0] ?? "";
-    assert.equal((tabs.match(/<button/g) ?? []).length, 11);
-    for (const label of ["概览", "任务", "工作节点", "检索", "记忆", "日志", "推理实验", "实时决策", "待办", "审批", "收据"]) {
+    assert.equal((tabs.match(/<button/g) ?? []).length, 12);
+    for (const label of ["概览", "企业治理", "任务", "工作节点", "检索", "记忆", "日志", "推理实验", "实时决策", "待办", "审批", "收据"]) {
       assert.ok(tabs.includes(label), `desktop tabs should keep ${label}`);
     }
   } finally {
@@ -79,7 +79,7 @@ test("compact navigation shows four primary views plus a More tab", async () => 
 });
 
 test("More tab becomes the current secondary view and keeps its active state", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { TerminalDashboard } = await vite.ssrLoadModule("/src/components/terminal/TerminalDashboard.tsx");
     const html = renderToStaticMarkup(React.createElement(TerminalDashboard, {

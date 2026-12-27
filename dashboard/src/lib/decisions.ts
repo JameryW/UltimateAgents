@@ -133,8 +133,10 @@ export function decisionScopeLabel(subtaskId?: string | null): string {
 
 /**
  * Merge one page into the trail: rows are deduped by key (a resumed page must
- * never repeat a row), `total` follows the endpoint, and the cursor becomes
- * undefined when the page was short — the end, not a stale anchor.
+ * never repeat a row), `total` follows the endpoint when reported and keeps
+ * the previously known cumulative total when an older/partial page omits it,
+ * and the cursor becomes undefined when the page was short — the end, not a
+ * stale anchor.
  */
 export function appendDecisionPage(
   trail: DecisionTrailState,
@@ -143,9 +145,13 @@ export function appendDecisionPage(
   const page = decisionsFromPayload(payload);
   const seen = new Set(trail.records.map((record) => record.key));
   const appended = page.records.filter((record) => !seen.has(record.key));
+  const reportedTotal =
+    typeof payload?.total === "number" && Number.isFinite(payload.total)
+      ? payload.total
+      : trail.total;
   return {
     records: [...trail.records, ...appended],
-    total: page.total,
+    total: reportedTotal,
     nextCursor: payload?.next_cursor ?? undefined,
   };
 }
@@ -153,9 +159,24 @@ export function appendDecisionPage(
 /** Terminal time in UTC, deterministic on every machine. */
 export function decisionRecordedAt(epoch?: number): string {
   if (typeof epoch !== "number" || !Number.isFinite(epoch) || epoch < 0) return "";
-  const at = new Date(epoch * 1000);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${pad(at.getUTCHours())}:${pad(at.getUTCMinutes())}:${pad(at.getUTCSeconds())}Z`;
+  const milliseconds = epoch * 1000;
+  // Date's valid range ends at year 9999 for a four-digit YYYY; anything past
+  // it would either throw from toISOString or produce an expanded-year string
+  // that cannot be sliced into HH:MM:SSZ.
+  if (
+    !Number.isFinite(milliseconds) ||
+    milliseconds > 253_402_300_799_999
+  ) {
+    return "";
+  }
+  try {
+    const iso = new Date(milliseconds).toISOString();
+    return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso)
+      ? `${iso.slice(11, 19)}Z`
+      : "";
+  } catch {
+    return "";
+  }
 }
 
 /** `succeeded` / `failed (<error_class>)` — never a guessed verdict. */

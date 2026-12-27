@@ -201,6 +201,7 @@ RUN useradd --create-home --uid 1000 --shell /bin/sh ucworker \
       'set -eu' \
       'if [ "$(id -u)" -eq 0 ] && [ -d /workspace ]; then' \
       '  if [ -d /artifacts/inference ]; then chown ucworker:ucworker /artifacts/inference; fi' \
+      '  if [ -d /var/lib/ultimateagents/auth-revocations ]; then chown -R ucworker:ucworker /var/lib/ultimateagents/auth-revocations; fi' \
       '  # Docker Desktop bind mounts are usually already writable by ucworker.' \
       '  # Avoid a full recursive chown on every restart: it delays the Dashboard' \
       '  # and TUI by minutes in large workspaces. Native Linux mounts that need' \

@@ -41,7 +41,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="python -m ultimate_agents.dashboard",
         description="Start the UltimateAgents dashboard backend (no Orchestrator required).",
     )
-    parser.add_argument("--host", default="0.0.0.0", help="Bind address (default: 0.0.0.0)")
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Bind address (default: 127.0.0.1; pass 0.0.0.0 explicitly for remote access)",
+    )
     parser.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
     parser.add_argument(
         "--nats-url",

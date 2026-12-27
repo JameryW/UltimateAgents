@@ -333,6 +333,11 @@ def _make_task_event_payload(
     payload: dict[str, Any] = {
         "v": 1,
         "message_id": message_id,
+        # Event time belongs to the producer, not to whichever transport
+        # consumer sees it first. WatchDashboard forwards this value verbatim
+        # and its frontend dedupe requires a real timestamp to distinguish
+        # repeated same-type progress events.
+        "timestamp": datetime.now(timezone.utc).isoformat(),
         "type": event_type,
         "task_id": task_id,
     }

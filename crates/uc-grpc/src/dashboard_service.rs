@@ -1074,8 +1074,17 @@ fn reconcile_dashboard_snapshot(
 #[cfg(feature = "messaging")]
 fn event_to_dashboard_snapshot(v: &serde_json::Value) -> DashboardSnapshot {
     use crate::ultimate_coders::TaskEvent;
+    let raw_timestamp = json_str(v, "timestamp");
+    // Producers normally stamp the event themselves. Older workers omitted
+    // it; stamp on receipt here so the frontend never dedupes repeated
+    // same-type events under an empty timestamp.
+    let timestamp = if raw_timestamp.is_empty() {
+        chrono::Utc::now().to_rfc3339()
+    } else {
+        raw_timestamp.to_string()
+    };
     let event = TaskEvent {
-        timestamp: json_str(v, "timestamp").to_string(),
+        timestamp: timestamp.clone(),
         r#type: json_str(v, "type").to_string(),
         task_id: json_str(v, "task_id").to_string(),
         subtask_id: json_opt_str(v, "subtask_id").unwrap_or_default().into(),
@@ -1084,13 +1093,22 @@ fn event_to_dashboard_snapshot(v: &serde_json::Value) -> DashboardSnapshot {
             .and_then(|d| d.as_object())
             .map(|obj| {
                 obj.iter()
-                    .map(|(k, val)| (k.clone(), val.to_string()))
+                    .map(|(k, val)| {
+                        // proto `data` is map<string,string>. Keep JSON
+                        // strings as their raw text; to_string() would
+                        // wrap them in extra quotes for the frontend.
+                        let text = match val {
+                            serde_json::Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        (k.clone(), text)
+                    })
                     .collect()
             })
             .unwrap_or_default(),
     };
     DashboardSnapshot {
-        timestamp: event.timestamp.clone(),
+        timestamp,
         recent_task_events: vec![event],
         ..Default::default()
     }
@@ -1301,6 +1319,45 @@ mod tests {
         assert!(
             job.last_run.is_some(),
             "pausing must not hide when the job last ran"
+        );
+    }
+
+    #[cfg(feature = "messaging")]
+    #[test]
+    fn incremental_event_keeps_strings_plain_and_stamps_missing_timestamp() {
+        let legacy = serde_json::json!({
+            "type": "subtask_progress",
+            "task_id": "t1",
+            "subtask_id": "s1",
+            "data": {"phase": "preparing", "percent": 42, "nested": {"x": 1}}
+        });
+        let snapshot = event_to_dashboard_snapshot(&legacy);
+        let event = &snapshot.recent_task_events[0];
+        assert!(
+            !event.timestamp.is_empty(),
+            "legacy events receive a receipt time"
+        );
+        assert_eq!(event.timestamp, snapshot.timestamp);
+        assert_eq!(
+            event.data.get("phase").map(String::as_str),
+            Some("preparing")
+        );
+        assert_eq!(event.data.get("percent").map(String::as_str), Some("42"));
+        assert_eq!(
+            event.data.get("nested").map(String::as_str),
+            Some("{\"x\":1}"),
+            "structured values remain JSON-encoded strings"
+        );
+
+        let stamped = serde_json::json!({
+            "type": "subtask_progress",
+            "timestamp": "2026-12-27T01:02:03Z",
+            "task_id": "t1",
+            "data": {}
+        });
+        assert_eq!(
+            event_to_dashboard_snapshot(&stamped).timestamp,
+            "2026-12-27T01:02:03Z"
         );
     }
 }

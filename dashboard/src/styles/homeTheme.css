@@ -85,12 +85,6 @@
 .home-page[data-theme="light"] .home-brand { color: #10262a; }
 .home-page[data-theme="light"] .home-brand strong { color: #10262a; }
 .home-page[data-theme="light"] .home-brand small { color: #58757b; }
-.home-page[data-theme="light"] .home-brand-mark {
-  border-color: rgba(13, 118, 96, .48);
-  background: rgba(13, 118, 96, .07);
-  color: #0b6d58;
-  box-shadow: 0 0 18px rgba(13, 118, 96, .1);
-}
 .home-page[data-theme="light"] .home-nav-link { color: #506c73; }
 .home-page[data-theme="light"] .home-nav-link:hover,
 .home-page[data-theme="light"] .home-nav-link-active { color: #10262a; }
@@ -413,7 +407,7 @@
   }
 
   .home-page .home-brand { grid-area: brand; gap: 8px; }
-  .home-page .home-brand-mark { width: 30px; height: 30px; border-radius: 8px; font-size: 11.5px; }
+  .home-page .home-brand-mark { width: 30px; height: 30px; border-radius: 8px; }
   .home-page .home-brand strong { font-size: 14px; }
   .home-page .home-brand small { display: none; }
   .home-page .home-nav-right { display: contents; }

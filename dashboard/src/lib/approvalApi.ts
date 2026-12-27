@@ -56,6 +56,9 @@ export type ApprovalState = (typeof APPROVAL_STATES)[number];
 /** Default page size for the queue (the endpoint's own default is 50). */
 export const APPROVAL_PAGE_LIMIT = 50;
 
+/** Largest page the approval endpoint accepts (its MAX_LIMIT is 200). */
+export const APPROVAL_MAX_LIMIT = 200;
+
 /** One approval, normalised for rendering. */
 export interface Approval {
   id: string;
@@ -195,14 +198,33 @@ export async function fetchApprovals(
   state?: ApprovalState,
   limit: number = APPROVAL_PAGE_LIMIT,
 ): Promise<ApiResult<Approval[]>> {
-  const page = Math.max(0, Math.trunc(limit));
+  const requested = Number.isFinite(limit) ? Math.trunc(limit) : APPROVAL_PAGE_LIMIT;
+  const page = Math.min(APPROVAL_MAX_LIMIT, Math.max(0, requested));
   const query = new URLSearchParams({ limit: String(page) });
   if (state) query.set("state", state);
   const result = await requestJson(`/api/approvals?${query.toString()}`);
   if (!result.ok) return result;
   const payload = asRecord(result.data);
   if (payload === null) return { ok: false, status: 502, error: "invalid_payload" };
+  if (!Array.isArray(payload.approvals)) {
+    return { ok: false, status: 502, error: "invalid_payload" };
+  }
   return { ok: true, data: parseApprovals(payload.approvals) };
+}
+
+/**
+ * True when a page filled its requested window, so older approvals may exist
+ * beyond it. The approval endpoint returns no total; callers must say "first N"
+ * or hide a count rather than presenting a full page as the whole queue.
+ */
+export function approvalPageIsFull(count: number, pageSize: number): boolean {
+  return Number.isFinite(count) && Number.isFinite(pageSize) && pageSize > 0 && count >= pageSize;
+}
+
+/** Header badge for the pending queue; a full page is shown as "N+". */
+export function approvalWaitingBadge(pendingCount: number, truncated: boolean): string {
+  if (pendingCount <= 0) return "0";
+  return `${pendingCount}${truncated ? "+" : ""} waiting`;
 }
 
 /**
@@ -250,6 +272,26 @@ export interface ApprovalRequestInput {
   ttlMinutes?: number;
 }
 
+/** Result of asking for a permit; `created` comes from the gateway. */
+export interface ApprovalRequestOutcome {
+  approval: Approval;
+  /** True only when the gateway recorded a new request (not an idempotent replay). */
+  created: boolean;
+}
+
+/**
+ * Honest wording for a request response. Only a gateway-confirmed creation of
+ * a pending request is announced as a new request; an existing approval of any
+ * terminal state is surfaced instead of pretending a human was just asked.
+ */
+export function approvalRequestNotice(outcome: ApprovalRequestOutcome): string {
+  const { approval, created } = outcome;
+  if (created && approval.state === "pending") {
+    return `Requested ${approval.tool} as ${approval.requested_by_kind}:${approval.requested_by_id} — waiting for a human decision.`;
+  }
+  return `No new request was created: this ${approval.tool} approval is already ${approval.state}.`;
+}
+
 /**
  * Ask a human to permit one call to a human-tier tool.
  *
@@ -258,7 +300,7 @@ export interface ApprovalRequestInput {
  */
 export async function requestApproval(
   input: ApprovalRequestInput,
-): Promise<ApiResult<Approval>> {
+): Promise<ApiResult<ApprovalRequestOutcome>> {
   const tool = input.tool.trim();
   if (!tool) return { ok: false, status: 400, error: "invalid_body" };
   const body: Record<string, unknown> = { tool };
@@ -287,5 +329,13 @@ export async function requestApproval(
   const payload = asRecord(result.data);
   const approval = payload === null ? null : parseApproval(payload.approval);
   if (approval === null) return { ok: false, status: 502, error: "invalid_payload" };
-  return { ok: true, data: approval };
+  return {
+    ok: true,
+    data: {
+      approval,
+      // Anything other than an explicit gateway `created: true` (including an
+      // older gateway that omits the flag) must not be announced as new.
+      created: payload?.created === true && approval.state === "pending",
+    },
+  };
 }

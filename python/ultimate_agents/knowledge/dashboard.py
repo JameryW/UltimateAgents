@@ -58,36 +58,33 @@ def _as_rows(
     """
 
     want = max(1, int(limit)) + 1
-    try:
-        rows: list[dict[str, Any]] = []
-        after = ""
-        while len(rows) < want:
-            page = state.query(
-                namespace,
-                task_id=task_id or None,
-                after=after,
-                limit=min(1_000, want - len(rows)),
-            )
-            if not page:
-                break
-            rows.extend(row for row in page if isinstance(row, Mapping))
-            if len(page) < 1_000:
-                break
-            next_after = str(page[-1].get("key", ""))
-            if not next_after or next_after == after:
-                break
-            after = next_after
-        if rows or not task_id:
-            return [dict(row) for row in rows[:want]]
-        legacy = state.records(namespace)
-        return [
-            dict(row)
-            for row in legacy
-            if isinstance(row, Mapping)
-            and _matches_task(row, task_id, page=namespace == PAGES_NAMESPACE)
-        ][:want]
-    except Exception:
-        return []
+    rows: list[dict[str, Any]] = []
+    after = ""
+    while len(rows) < want:
+        page = state.query(
+            namespace,
+            task_id=task_id or None,
+            after=after,
+            limit=min(1_000, want - len(rows)),
+        )
+        if not page:
+            break
+        rows.extend(row for row in page if isinstance(row, Mapping))
+        if len(page) < 1_000:
+            break
+        next_after = str(page[-1].get("key", ""))
+        if not next_after or next_after == after:
+            break
+        after = next_after
+    if rows or not task_id:
+        return [dict(row) for row in rows[:want]]
+    legacy = state.records(namespace)
+    return [
+        dict(row)
+        for row in legacy
+        if isinstance(row, Mapping)
+        and _matches_task(row, task_id, page=namespace == PAGES_NAMESPACE)
+    ][:want]
 
 
 def _attempt_of(row: Mapping[str, Any]) -> Mapping[str, Any]:

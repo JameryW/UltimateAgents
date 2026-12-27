@@ -12,7 +12,10 @@ import asyncio
 import base64
 import binascii
 import datetime as dt
+import io
+import json
 import os
+import warnings
 from collections.abc import Mapping
 from typing import Any
 
@@ -22,13 +25,48 @@ from fastapi.responses import JSONResponse
 
 router = APIRouter(prefix="/dashboard/api/realtime", tags=["realtime"])
 
-DEFAULT_GATEWAY_URL = "http://127.0.0.1:50052"
+# The Rust media listener binds `[::]:50052`. On Windows that socket is
+# IPv6-only, so an IPv4 literal would report the healthy gateway unreachable;
+# `localhost` lets the OS resolve the matching loopback family.
+DEFAULT_GATEWAY_URL = "http://localhost:50052"
 DEFAULT_DECISION_URL = "http://127.0.0.1:8088"
 HEALTH_TIMEOUT_SECONDS = 3.0
 DEFAULT_DECIDE_TIMEOUT_SECONDS = 40.0
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
+# 8 MiB expands to ~10.7 MiB as base64, plus the JSON envelope/instruction.
+MAX_DECIDE_BODY_BYTES = 12 * 1024 * 1024
+MAX_IMAGE_PIXELS = 40_000_000
+MAX_IMAGE_DIMENSION = 16_384
 MAX_INSTRUCTION_CHARS = 2048
 MAX_SESSION_ROWS = 50
+
+
+class PayloadTooLargeError(ValueError):
+    """Raised when a decide request exceeds the bounded body envelope."""
+
+
+def _declared_content_length(request: Request) -> int | None:
+    raw = request.headers.get("content-length")
+    if raw is None or not raw.strip().isdigit():
+        return None
+    return int(raw.strip())
+
+
+async def _read_bounded_body(request: Request, max_bytes: int) -> bytes:
+    """Read a request body up to ``max_bytes`` without trusting its framing."""
+    declared = _declared_content_length(request)
+    if declared is not None and declared > max_bytes:
+        raise PayloadTooLargeError("request body exceeds limit")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise PayloadTooLargeError("request body exceeds limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def mount_realtime_router(app: Any) -> None:
@@ -254,6 +292,67 @@ def _sniff_image_mime(raw: bytes) -> str | None:
     return None
 
 
+def _validate_image_structure(
+    raw: bytes, expected_mime: str
+) -> tuple[int, str, str] | None:
+    """Check image structure/dimensions without decoding pixel data.
+
+    Pillow is optional for the Dashboard API's base install. When present,
+    ``Image.open`` reads only headers and ``verify`` checks container
+    integrity; neither materializes the full RGB bitmap. Valen still performs
+    the actual decode/load later.
+    """
+    try:
+        from PIL import Image, UnidentifiedImageError
+    except ImportError:
+        return None
+
+    expected_format = {
+        "image/png": "PNG",
+        "image/jpeg": "JPEG",
+        "image/webp": "WEBP",
+    }[expected_mime]
+    invalid = (
+        400,
+        "invalid_image",
+        "image is corrupt or is not a valid PNG, JPEG or WebP file",
+    )
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(raw)) as image:
+                if image.format != expected_format:
+                    return invalid
+                width, height = image.size
+                if width <= 0 or height <= 0:
+                    return invalid
+                if (
+                    width > MAX_IMAGE_DIMENSION
+                    or height > MAX_IMAGE_DIMENSION
+                    or width * height > MAX_IMAGE_PIXELS
+                ):
+                    return (
+                        413,
+                        "image_too_large",
+                        (
+                            f"image dimensions exceed the {MAX_IMAGE_PIXELS // 1_000_000} "
+                            f"megapixel / {MAX_IMAGE_DIMENSION}px edge limit"
+                        ),
+                    )
+                image.verify()
+    except (
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        UnidentifiedImageError,
+        OSError,
+        ValueError,
+        SyntaxError,
+        EOFError,
+    ):
+        return invalid
+    return None
+
+
 def validate_decide_payload(body: Any) -> tuple[dict[str, str] | None, tuple[int, str, str] | None]:
     """Validate a studio decision request.
 
@@ -295,6 +394,9 @@ def validate_decide_payload(body: Any) -> tuple[dict[str, str] | None, tuple[int
     mime = _sniff_image_mime(raw)
     if mime is None:
         return None, (400, "unsupported_image", "image must be PNG, JPEG or WebP")
+    structure_error = _validate_image_structure(raw, mime)
+    if structure_error is not None:
+        return None, structure_error
     return {"instruction": instruction, "image_base64": compact, "mime_type": mime}, None
 
 
@@ -340,6 +442,24 @@ async def proxy_decision(
         detail = ""
         if isinstance(upstream, dict) and isinstance(upstream.get("error"), dict):
             detail = str(upstream["error"].get("message", ""))[:180]
+        if response.status_code == 429:
+            return 429, {
+                "error": {
+                    "code": "decision_busy",
+                    "message": detail
+                    or "decision service queue is full; retry shortly",
+                }
+            }
+        if 400 <= response.status_code < 500:
+            # A syntactically valid request that Valen still rejects is a
+            # client/input problem, not a bad gateway.
+            return response.status_code if response.status_code in (400, 413, 415, 422) else 400, {
+                "error": {
+                    "code": "invalid_decision_request",
+                    "message": detail
+                    or f"decision service rejected the request (HTTP {response.status_code})",
+                }
+            }
         return 502, {
             "error": {
                 "code": "decision_failed",
@@ -349,11 +469,11 @@ async def proxy_decision(
     return 200, upstream
 
 
-def _denied(request: Request) -> JSONResponse | None:
+def _denied(request: Request, *, mutating: bool = False) -> JSONResponse | None:
     check = getattr(request.app.state, "dashboard_auth_check", None)
     if check is None:
         return None
-    return check(request)
+    return check(request, mutating=mutating)
 
 
 def _configured_urls(request: Request) -> tuple[str, str]:
@@ -410,11 +530,23 @@ async def realtime_sessions(request: Request) -> JSONResponse:
 
 @router.post("/decide")
 async def realtime_decide(request: Request) -> JSONResponse:
-    if denied := _denied(request):
+    if denied := _denied(request, mutating=True):
         return denied
     try:
-        body = await request.json()
-    except Exception:  # noqa: BLE001 - malformed JSON is a client error
+        raw_body = await _read_bounded_body(request, MAX_DECIDE_BODY_BYTES)
+    except PayloadTooLargeError:
+        return JSONResponse(
+            {
+                "error": {
+                    "code": "payload_too_large",
+                    "message": f"request body exceeds {MAX_DECIDE_BODY_BYTES // (1024 * 1024)} MiB",
+                }
+            },
+            status_code=413,
+        )
+    try:
+        body = json.loads(raw_body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return JSONResponse(
             {"error": {"code": "invalid_json", "message": "request body must be valid JSON"}},
             status_code=400,

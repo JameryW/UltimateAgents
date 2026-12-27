@@ -63,6 +63,13 @@ services:
       # Realtime media gateway (Skydive-shaped full-duplex audio/video/data).
       # Set UC_DASHBOARD_TOKEN to require Bearer auth on signaling/status.
       UC_DASHBOARD_TOKEN: "${UC_DASHBOARD_TOKEN:-}"
+      # Optional shared Dashboard credentials for verifying short-lived signed
+      # browser capabilities (keep aligned with the Dashboard API service).
+      DASHBOARD_USERNAME: "${DASHBOARD_USERNAME:-}"
+      DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:-}"
+      DASHBOARD_SESSION_SECRET: "${DASHBOARD_SESSION_SECRET:-}"
+      DASHBOARD_GATEWAY_TOKEN_TTL_SECONDS: "${DASHBOARD_GATEWAY_TOKEN_TTL_SECONDS:-900}"
+      UC_AUTH_REVOCATION_DIR: /var/lib/ultimateagents/auth-revocations
       UC_WORKER_TOKEN: "${UC_WORKER_TOKEN:-}"
       UC_MEDIA_ADDR: "${UC_MEDIA_ADDR:-[::]:50052}"
       UC_MEDIA_DISABLED: "${UC_MEDIA_DISABLED:-}"
@@ -75,6 +82,8 @@ services:
       # Only effective when docker.sock + compose dir are mounted (see above).
       UC_COMPOSE_FILE: "${UC_COMPOSE_FILE:-/app/docker-compose-root/docker/docker-compose.yml}"
       UC_COMPOSE_PROJECT: "${UC_COMPOSE_PROJECT:-docker}"
+    volumes:
+      - uc_auth_revocations:/var/lib/ultimateagents/auth-revocations
     restart: unless-stopped
     # Lightweight liveness check: probe the gRPC TCP port (50051) via bash
     # /dev/tcp (bookworm-slim ships bash). See docker-compose.yml gateway
@@ -87,3 +96,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 5s
+
+volumes:
+  uc_auth_revocations:

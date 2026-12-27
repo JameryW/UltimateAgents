@@ -43,6 +43,36 @@ export const EFFECT_STATUSES = [
 
 export const EFFECT_STALE_STATUS = "RECONCILING";
 
+export interface EffectQueueSelection {
+  status: string;
+  stale: boolean;
+}
+
+export type EffectQueueSelectionAction =
+  | { type: "status"; status: string }
+  | { type: "stale"; stale: boolean };
+
+/**
+ * State transition for the receipt filters. "Lease expired" only exists for
+ * RECONCILING; leaving that status drops the flag so it can neither leak into
+ * the query nor silently fail a non-RECONCILING request with HTTP 400.
+ */
+export function effectQueueSelection(
+  selection: EffectQueueSelection,
+  action: EffectQueueSelectionAction,
+): EffectQueueSelection {
+  if (action.type === "status") {
+    return {
+      status: action.status,
+      stale: action.status === EFFECT_STALE_STATUS ? selection.stale : false,
+    };
+  }
+  return {
+    status: selection.status,
+    stale: selection.status === EFFECT_STALE_STATUS ? action.stale : false,
+  };
+}
+
 /** Query for one page of the queue. `stale` only means anything for RECONCILING. */
 export function effectsQuery(
   options: {
@@ -55,7 +85,7 @@ export function effectsQuery(
   const status = options.status ?? "UNKNOWN";
   const limit = options.limit ?? 100;
   const parts = [`status=${status}`, `limit=${limit}`];
-  if (options.stale) parts.push("stale=1");
+  if (options.stale && status === EFFECT_STALE_STATUS) parts.push("stale=1");
   if (options.after) parts.push(`after=${encodeURIComponent(options.after)}`);
   return `/dashboard/api/effects?${parts.join("&")}`;
 }

@@ -17,7 +17,7 @@ test("normalises the durable REST data field into dashboard details", () => {
     event({ data: { task_id: "t1", subtask_id: "s1", error: "timeout" } }),
   );
   assert.deepEqual(normalised, {
-    timestamp: "2026-11-16T10:00:00Z",
+    timestamp: "2026-11-16T10:00:00.000Z",
     type: "subtask_failed",
     details: { task_id: "t1", subtask_id: "s1", error: "timeout" },
   });

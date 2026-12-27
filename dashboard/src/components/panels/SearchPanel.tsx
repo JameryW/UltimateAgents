@@ -41,6 +41,40 @@ export function matchTypeTone(type: string): "text" | "semantic" | "ast" | "defa
   }
 }
 
+/** Split the free-form language box into the backend's exact lowercase tokens. */
+// eslint-disable-next-line react-refresh/only-export-components -- unit-tested helper
+export function parseSearchLanguages(input: string): string[] {
+  return Array.from(new Set(
+    input
+      .split(/[,，;\s]+/u)
+      .map((value) => value.trim().toLowerCase())
+      .filter(Boolean),
+  ));
+}
+
+export interface SearchRequestFields {
+  query: string;
+  maxResults: number;
+  modes?: SearchMode[];
+  languages?: string[];
+}
+
+// eslint-disable-next-line react-refresh/only-export-components -- unit-tested helper
+export function buildSearchRequestFields(
+  query: string,
+  maxResults: number,
+  modes: readonly SearchMode[],
+  languageInput: string,
+): SearchRequestFields {
+  const languages = parseSearchLanguages(languageInput);
+  return {
+    query,
+    maxResults,
+    ...(modes.length > 0 ? { modes: [...modes] } : {}),
+    ...(languages.length > 0 ? { languages } : {}),
+  };
+}
+
 function formatScore(score: number): string {
   if (!Number.isFinite(score)) return "";
   // Keep short: rank scores are often 0–1 floats.
@@ -173,6 +207,7 @@ export function SearchPanel({
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
+  const [submittedQuery, setSubmittedQuery] = useState("");
   const [maxResults, setMaxResults] = useState(20);
   const [showFilters, setShowFilters] = useState(false);
   const [modes, setModes] = useState<SearchMode[]>([]);
@@ -184,8 +219,19 @@ export function SearchPanel({
   // query B's input after a fast-then-slow double-Enter).
   const latestSearchId = useRef(0);
 
+  /** A request answer is only valid for the exact query/filter snapshot submitted. */
+  const invalidateResults = useCallback(() => {
+    latestSearchId.current += 1;
+    setResults([]);
+    setError(null);
+    setSearched(false);
+    setSearching(false);
+    setSubmittedQuery("");
+  }, []);
+
   const toggleMode = (m: SearchMode) => {
     setModes((prev) => prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]);
+    invalidateResults();
   };
 
   const handleSearch = useCallback(async () => {
@@ -195,14 +241,14 @@ export function SearchPanel({
     const reqId = ++latestSearchId.current;
     setSearching(true);
     setError(null);
+    setResults([]);
+    setSearched(false);
     try {
       const transport = getSharedTransport();
       const client = createClient(EngineService, transport);
+      const fields = buildSearchRequestFields(q, maxResults, modes, language);
       const req = create(SearchRequestSchema, {
-        query: q,
-        maxResults,
-        modes: modes.length > 0 ? modes : undefined,
-        languages: language.trim() ? [language.trim()] : undefined,
+        ...fields,
       });
       // ponytail: F74 — 30s timeout (a stalling server left "Searching…" up
       // forever before).
@@ -210,10 +256,12 @@ export function SearchPanel({
       if (reqId !== latestSearchId.current) return; // stale — a newer search won
       setResults(resp.items.map(mapResult));
       setSearched(true);
+      setSubmittedQuery(q);
     } catch (err) {
       if (reqId !== latestSearchId.current) return; // stale error from an abandoned search
       setError(String(err));
       setResults([]);
+      setSearched(false);
     } finally {
       if (reqId === latestSearchId.current) setSearching(false);
     }
@@ -227,7 +275,10 @@ export function SearchPanel({
         <input
           type="text"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            invalidateResults();
+          }}
           onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
           aria-label="Search query"
           className={cn(
@@ -258,7 +309,10 @@ export function SearchPanel({
               <button
                 key={n}
                 type="button"
-                onClick={() => setMaxResults(n)}
+                onClick={() => {
+                  setMaxResults(n);
+                  invalidateResults();
+                }}
                 className={cn("terminal-search-chip", maxResults === n && "is-active dispatch")}
                 data-testid="terminal-search-chip-limit"
               >
@@ -269,7 +323,10 @@ export function SearchPanel({
         ) : (
           <select
             value={maxResults}
-            onChange={(e) => setMaxResults(Number(e.target.value))}
+            onChange={(e) => {
+              setMaxResults(Number(e.target.value));
+              invalidateResults();
+            }}
             aria-label="Max results"
             className="bg-[var(--bg-primary)] border border-[var(--border-color)] rounded-md px-2 py-2 text-sm text-[var(--text-primary)] focus:border-blue-500 focus:outline-none"
           >
@@ -328,7 +385,10 @@ export function SearchPanel({
           <span className={cn(terminal ? "terminal-search-filter-label" : "text-xs text-[var(--text-muted)] ml-2")}>Lang:</span>
           <input
             value={language}
-            onChange={(e) => setLanguage(e.target.value)}
+            onChange={(e) => {
+              setLanguage(e.target.value);
+              invalidateResults();
+            }}
             placeholder="e.g. rust, python"
             aria-label="Language filter"
             className={cn(
@@ -355,7 +415,7 @@ export function SearchPanel({
 
       {searched && results.length === 0 && !error && (
         <p className={cn(terminal ? "terminal-empty-line" : "text-sm text-[var(--text-muted)]")} data-testid={terminal ? "terminal-search-empty" : undefined}>
-          No results found for &quot;{query}&quot;
+          No results found for &quot;{submittedQuery}&quot;
         </p>
       )}
 

@@ -1,19 +1,31 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { shortId, truncate } from "@/lib/utils";
-import { isOffline } from "@/lib/attentionApi";
 import {
+  beginGuardedRead,
+  createReadGuard,
+  guardedReadIsCurrent,
+  invalidateGuardedReads,
+  isOffline,
+  type ReadGuard,
+} from "@/lib/attentionApi";
+import {
+  APPROVAL_PAGE_LIMIT,
   HUMAN_TIER_TOOLS,
   REQUESTER_KINDS,
   approvalOrder,
+  approvalPageIsFull,
+  approvalRequestNotice,
+  approvalWaitingBadge,
   decideApproval,
   fetchApprovals,
   formatExpiry,
   isPending,
   requestApproval,
   type Approval,
+  type ApprovalRequestOutcome,
   type RequesterKind,
 } from "@/lib/approvalApi";
 
@@ -45,26 +57,32 @@ export interface ApprovalPanelProps {
  * reported in place rather than looking like an empty queue.
  */
 export function ApprovalPanel({ embedded = false, className }: ApprovalPanelProps) {
+  // The queue is the pending worklist: request pending explicitly so older
+  // pending requests cannot be crowded out by newer decided history.
   const [approvals, setApprovals] = useState<Approval[]>([]);
-  const [state, setState] = useState<"loading" | "ready" | "offline">("loading");
+  const [decidedHere, setDecidedHere] = useState<Approval[]>([]);
+  const [state, setState] = useState<"loading" | "ready" | "offline" | "failed">("loading");
   const [failure, setFailure] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
+  const guardRef = useRef<ReadGuard>(createReadGuard());
 
   useEffect(() => {
     let cancelled = false;
+    const guard = guardRef.current;
     const load = async () => {
-      const result = await fetchApprovals();
-      if (cancelled) return;
+      const ticket = beginGuardedRead(guard);
+      const result = await fetchApprovals("pending", APPROVAL_PAGE_LIMIT);
+      if (cancelled || !guardedReadIsCurrent(guard, ticket)) return;
       if (result.ok) {
-        setApprovals(result.data);
+        setApprovals(result.data.filter(isPending));
         setState("ready");
         setFailure(null);
         return;
       }
       const offline = isOffline(result);
-      setState(offline ? "offline" : "ready");
+      setState(offline ? "offline" : "failed");
       setFailure(offline ? null : `${result.error} (HTTP ${result.status})`);
       setApprovals([]);
     };
@@ -80,11 +98,15 @@ export function ApprovalPanel({ embedded = false, className }: ApprovalPanelProp
     async (approval: Approval, approve: boolean, note: string) => {
       setPendingId(approval.id);
       const result = await decideApproval(approval.id, approve, note);
+      // A poll that started before this decision holds the old pending row;
+      // it must not re-insert the approval after the human just decided it.
+      invalidateGuardedReads(guardRef.current);
       setPendingId(null);
       if (!result.ok) {
         if (isOffline(result)) {
           setState("offline");
           setApprovals([]);
+          setFailure(null);
           setNotice("Governance plane offline — the decision was not recorded.");
           return;
         }
@@ -97,9 +119,19 @@ export function ApprovalPanel({ embedded = false, className }: ApprovalPanelProp
         setNotice(`Could not record the decision: ${result.error} (HTTP ${result.status}).`);
         return;
       }
-      setApprovals((current) =>
-        current.map((entry) => (entry.id === approval.id ? result.data : entry)),
-      );
+      if (isPending(result.data)) {
+        setApprovals((current) =>
+          current.some((entry) => entry.id === result.data.id)
+            ? current.map((entry) => (entry.id === result.data.id ? result.data : entry))
+            : [...current, result.data],
+        );
+      } else {
+        setApprovals((current) => current.filter((entry) => entry.id !== result.data.id));
+        setDecidedHere((current) => [
+          result.data,
+          ...current.filter((entry) => entry.id !== result.data.id),
+        ]);
+      }
       setNotice(
         approve
           ? `Approved ${approval.tool} — the permit is single-use.`
@@ -111,68 +143,24 @@ export function ApprovalPanel({ embedded = false, className }: ApprovalPanelProp
 
   const ordered = useMemo(() => approvalOrder(approvals), [approvals]);
   const waiting = ordered.filter(isPending);
-  const decided = ordered.filter((entry) => !isPending(entry));
-
-  const rows = (waiting.length > 0 ? waiting : []) as Approval[];
+  const truncated = approvalPageIsFull(waiting.length, APPROVAL_PAGE_LIMIT);
+  const waitingBadge = approvalWaitingBadge(waiting.length, truncated);
 
   const content = (
-    <div className="p-3" data-testid="approval-panel">
-      {notice && (
-        <p className="mb-2 text-xs text-[var(--text-muted)]" data-testid="approval-notice">
-          {notice}
-        </p>
-      )}
-      {failure && (
-        <p className="mb-2 text-xs text-[var(--terminal-red)]" data-testid="approval-failure">
-          {failure}
-        </p>
-      )}
-      {state === "loading" && (
-        <p className="text-xs text-[var(--text-muted)]">Loading approvals…</p>
-      )}
-      {state === "offline" && (
-        <p className="text-xs text-[var(--text-muted)]" data-testid="approval-offline">
-          Governance plane offline — the queue is unavailable.
-        </p>
-      )}
-      {state === "ready" && rows.length === 0 && (
-        <EmptyState
-          icon="shield"
-          title="No approvals waiting"
-          description="Human-tier actions (scaling workers, running containers) show up here for a decision."
-        />
-      )}
-      <RequestForm
-        onRequested={(message) => {
-          setNotice(message);
-          setRefreshToken((token) => token + 1);
-        }}
-      />
-      {rows.map((approval) => (
-        <ApprovalRow
-          key={approval.id}
-          approval={approval}
-          busy={pendingId === approval.id}
-          onDecide={decide}
-        />
-      ))}
-      {decided.length > 0 && (
-        <section className="mt-3 border-t border-[var(--border)] pt-2" data-testid="approval-decided">
-          <h3 className="mb-1 text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
-            Already decided
-          </h3>
-          <ul className="space-y-1">
-            {decided.map((approval) => (
-              <li key={approval.id} className="text-xs text-[var(--text-muted)]">
-                <span className="font-mono">{approval.tool}</span> · {approval.state} ·{" "}
-                {formatExpiry(approval)}
-                {approval.decided_by_id ? ` · by ${approval.decided_by_id}` : ""}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-    </div>
+    <ApprovalQueueBody
+      state={state}
+      failure={failure}
+      notice={notice}
+      waiting={waiting}
+      decidedHere={decidedHere}
+      truncated={truncated}
+      pendingId={pendingId}
+      onDecide={decide}
+      onRequested={(outcome) => {
+        setNotice(approvalRequestNotice(outcome));
+        setRefreshToken((token) => token + 1);
+      }}
+    />
   );
 
   const header = (
@@ -180,7 +168,7 @@ export function ApprovalPanel({ embedded = false, className }: ApprovalPanelProp
       <CardTitle>Approvals</CardTitle>
       <div className="flex items-center gap-2">
         {state === "offline" && <Badge variant="unavailable">Offline</Badge>}
-        <Badge>{waiting.length > 0 ? `${waiting.length} waiting` : approvals.length}</Badge>
+        <Badge>{waitingBadge}</Badge>
         <button
           type="button"
           onClick={() => setRefreshToken((token) => token + 1)}
@@ -210,6 +198,104 @@ export function ApprovalPanel({ embedded = false, className }: ApprovalPanelProp
   );
 }
 
+export interface ApprovalQueueBodyProps {
+  state: "loading" | "ready" | "offline" | "failed";
+  failure: string | null;
+  notice: string | null;
+  waiting: readonly Approval[];
+  decidedHere: readonly Approval[];
+  truncated: boolean;
+  pendingId: string | null;
+  onDecide: (approval: Approval, approve: boolean, note: string) => void;
+  onRequested: (outcome: ApprovalRequestOutcome) => void;
+}
+
+/**
+ * Pure render of the approval queue body. Kept separate so the failure, empty,
+ * and truncation states can be rendered directly without a network.
+ */
+export function ApprovalQueueBody({
+  state,
+  failure,
+  notice,
+  waiting,
+  decidedHere,
+  truncated,
+  pendingId,
+  onDecide,
+  onRequested,
+}: ApprovalQueueBodyProps) {
+  return (
+    <div className="p-3" data-testid="approval-panel">
+      {notice && (
+        <p className="mb-2 text-xs text-[var(--text-muted)]" data-testid="approval-notice">
+          {notice}
+        </p>
+      )}
+      {failure && (
+        <p
+          className="mb-2 text-xs text-[var(--terminal-red)]"
+          data-testid="approval-failure"
+          role="alert"
+        >
+          Approval queue read failed: {failure}
+        </p>
+      )}
+      {state === "loading" && (
+        <p className="text-xs text-[var(--text-muted)]">Loading approvals…</p>
+      )}
+      {state === "offline" && (
+        <p className="text-xs text-[var(--text-muted)]" data-testid="approval-offline">
+          Governance plane offline — the queue is unavailable.
+        </p>
+      )}
+      {state === "ready" && waiting.length === 0 && (
+        <EmptyState
+          icon="shield"
+          title="No approvals waiting"
+          description="Human-tier actions (scaling workers, running containers) show up here for a decision."
+        />
+      )}
+      {truncated && (
+        <p
+          className="mb-2 text-xs text-[var(--text-muted)]"
+          data-testid="approval-truncated"
+          role="status"
+        >
+          Showing the first {waiting.length} pending approvals; more may be waiting.
+        </p>
+      )}
+      <RequestForm
+        onRequested={onRequested}
+      />
+      {waiting.map((approval) => (
+        <ApprovalRow
+          key={approval.id}
+          approval={approval}
+          busy={pendingId === approval.id}
+          onDecide={onDecide}
+        />
+      ))}
+      {decidedHere.length > 0 && (
+        <section className="mt-3 border-t border-[var(--border)] pt-2" data-testid="approval-decided">
+          <h3 className="mb-1 text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
+            Decided here
+          </h3>
+          <ul className="space-y-1">
+            {decidedHere.map((approval) => (
+              <li key={approval.id} className="text-xs text-[var(--text-muted)]">
+                <span className="font-mono">{approval.tool}</span> · {approval.state} ·{" "}
+                {formatExpiry(approval)}
+                {approval.decided_by_id ? ` · by ${approval.decided_by_id}` : ""}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
 /**
  * Ask for a permit from the queue's own view.
  *
@@ -218,7 +304,11 @@ export function ApprovalPanel({ embedded = false, className }: ApprovalPanelProp
  * gateway refuses it. The form exists because the `approval.request` op used to
  * have no caller at all, so the loop could only be entered from outside the UI.
  */
-function RequestForm({ onRequested }: { onRequested: (message: string) => void }) {
+function RequestForm({
+  onRequested,
+}: {
+  onRequested: (outcome: ApprovalRequestOutcome) => void;
+}) {
   const [tool, setTool] = useState<string>(HUMAN_TIER_TOOLS[0]);
   const [kind, setKind] = useState<RequesterKind>("agent");
   const [requester, setRequester] = useState("uc-worker");
@@ -257,9 +347,7 @@ function RequestForm({ onRequested }: { onRequested: (message: string) => void }
     }
     setCaseId("");
     setReason("");
-    onRequested(
-      `Requested ${result.data.tool} as ${result.data.requested_by_kind}:${result.data.requested_by_id}.`,
-    );
+    onRequested(result.data);
   };
 
   return (

@@ -27,7 +27,7 @@ def _make_app(nats_client: object | None = None) -> DashboardApp:
     app._metrics = MagicMock()
     app._metrics.snapshot.return_value = {}
     app._metrics.record_event = MagicMock()
-    app._check_auth = lambda _r: None
+    app._check_auth = lambda _r, **_: None
     return app
 
 
@@ -270,3 +270,85 @@ def test_events_recorded_with_zero_sse_clients() -> None:
     asyncio.run(run())
     assert len(app._event_log) == 1
     assert app._metrics.record_event.call_count == 1
+
+
+def test_late_nats_client_reaches_already_open_stream() -> None:
+    """A stream started before NATS connects must receive the first events."""
+
+    async def run() -> None:
+        app = _make_app(nats_client=None)
+        app._get_full_snapshot = lambda: {"ok": True}
+        route = _stream_route(app)
+        req = SimpleNamespace(headers={})
+
+        async def is_disconnected() -> bool:
+            return False
+
+        req.is_disconnected = is_disconnected
+        response = await route.endpoint(req)  # type: ignore[attr-defined]
+        generator = response.body_iterator
+        waiter = asyncio.create_task(anext(generator))
+        try:
+            for _ in range(20):
+                if app._sse_subscribers:
+                    break
+                await asyncio.sleep(0)
+            assert len(app._sse_subscribers) == 1
+
+            # Startup initially failed; the retry attaches a client later.
+            app._nats_client = MagicMock()
+            await app._handle_nats_event(
+                SimpleNamespace(
+                    data=json.dumps(
+                        {"type": "task_resumed", "task_id": "t-late", "data": {"n": 1}}
+                    ).encode()
+                )
+            )
+            item = await asyncio.wait_for(waiter, timeout=1.0)
+            assert item["event"] == "task_event"
+            assert json.loads(item["data"])["type"] == "task_resumed"
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+            await generator.aclose()
+
+        assert not app._sse_subscribers
+        assert not app._sse_resync
+
+    asyncio.run(run())
+
+
+def test_queue_overflow_marks_resync_and_next_tick_sends_snapshot() -> None:
+    """Dropped incremental events are followed by a full state reconciliation."""
+
+    async def run() -> None:
+        app = _make_app(nats_client=MagicMock())
+        snapshots: list[dict] = []
+
+        def snapshot() -> dict:
+            snapshots.append({"ok": True})
+            return snapshots[-1]
+
+        app._get_full_snapshot = snapshot
+        q: asyncio.Queue = asyncio.Queue(maxsize=1000)
+        app._sse_subscribers.add(q)
+        for index in range(1000):
+            q.put_nowait({"type": "backlog", "n": index})
+        await app._handle_nats_event(
+            SimpleNamespace(data=json.dumps({"type": "overflowed-event"}).encode())
+        )
+        assert q in app._sse_resync
+        app._subscribe_sse = lambda: q
+
+        out, err = await _drive(app, max_iters=1)
+
+        assert err is None
+        assert len(snapshots) == 1
+        assert len(out) == 1
+        assert out[0]["event"] == "update"
+        assert json.loads(out[0]["data"]) == {"ok": True}
+        assert q.empty()
+        assert q not in app._sse_resync
+        assert q not in app._sse_subscribers
+
+    asyncio.run(run())

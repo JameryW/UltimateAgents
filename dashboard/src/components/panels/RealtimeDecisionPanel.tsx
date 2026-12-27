@@ -9,7 +9,9 @@ import {
 } from "react";
 import { getStoredToken } from "@/hooks/useAuth";
 import {
+  LatestTaskGate,
   PRESET_PROMPTS,
+  STATUS_REQUEST_TIMEOUT_MS,
   buildDecideRequest,
   decisionActionHint,
   decisionActionLabel,
@@ -17,6 +19,7 @@ import {
   decisionStatusText,
   describeFallback,
   describeIntent,
+  fetchWithTimeout,
   formatAgeMs,
   formatCommand,
   formatDuration,
@@ -29,6 +32,7 @@ import {
   parseRealtimeOverview,
   parseSessions,
   quantizationLabel,
+  shouldAutoRunDemo,
   shortId,
   type RealtimeDecision,
   type RealtimeOverview,
@@ -46,6 +50,7 @@ interface ImageSource {
   base64: string;
   mime: string;
   label: string;
+  isBundledDemo: boolean;
 }
 
 interface DecisionContext {
@@ -62,7 +67,12 @@ interface HistoryEntry {
   imageBase64: string;
   imageMime: string;
   imageLabel: string;
+  imageIsBundledDemo: boolean;
 }
+
+type SessionsOutcome =
+  | { ok: true; sessions: RealtimeSession[] }
+  | { ok: false; status: number; error: Error };
 
 interface SessionColumn {
   key: string;
@@ -138,46 +148,79 @@ export function RealtimeDecisionPanel() {
   const pendingRef = useRef(false);
   const autoRanRef = useRef(false);
   const statusGeneration = useRef(0);
+  const statusAbortRef = useRef<AbortController | null>(null);
+  const decisionAbortRef = useRef<AbortController | null>(null);
+  const [selectionGate] = useState(() => new LatestTaskGate());
+  const [decisionGate] = useState(() => new LatestTaskGate());
 
   const decisionOnline = Boolean(overview?.decision.reachable && overview.decision.loaded);
   const gatewayOnline = Boolean(overview?.gateway.reachable);
 
   const refresh = useCallback(async (silent = false) => {
     const generation = ++statusGeneration.current;
+    statusAbortRef.current?.abort();
+    const controller = new AbortController();
+    statusAbortRef.current = controller;
     if (!silent) setRefreshing(true);
+    const sessionRequest: Promise<SessionsOutcome> = fetchWithTimeout(
+      "/dashboard/api/realtime/sessions",
+      {
+        headers: authHeaders(),
+        cache: "no-store",
+        signal: controller.signal,
+      },
+      STATUS_REQUEST_TIMEOUT_MS,
+    )
+      .then(async (response): Promise<SessionsOutcome> => {
+        if (!response.ok) {
+          return { ok: false, status: response.status, error: await responseError(response) };
+        }
+        return { ok: true, sessions: parseSessions(await response.json()) };
+      })
+      .catch((error: unknown): SessionsOutcome => ({
+        ok: false,
+        status: 0,
+        error: error instanceof Error ? error : new Error("无法读取实时会话"),
+      }));
     try {
-      const [overviewResponse, sessionsResponse] = await Promise.all([
-        fetch("/dashboard/api/realtime/overview", {
+      const overviewResponse = await fetchWithTimeout(
+        "/dashboard/api/realtime/overview",
+        {
           headers: authHeaders(),
           cache: "no-store",
-        }),
-        fetch("/dashboard/api/realtime/sessions", {
-          headers: authHeaders(),
-          cache: "no-store",
-        }),
-      ]);
+          signal: controller.signal,
+        },
+        STATUS_REQUEST_TIMEOUT_MS,
+      );
       if (!overviewResponse.ok) throw await responseError(overviewResponse);
       const nextOverview = parseRealtimeOverview(await overviewResponse.json());
-      if (generation !== statusGeneration.current) return;
+      if (generation !== statusGeneration.current || controller.signal.aborted) return;
       setOverview(nextOverview);
       setStatusError(null);
-      if (sessionsResponse.ok) {
-        setSessions(parseSessions(await sessionsResponse.json()));
+      const sessionsOutcome = await sessionRequest;
+      if (generation !== statusGeneration.current || controller.signal.aborted) return;
+      if (sessionsOutcome.ok) {
+        setSessions(sessionsOutcome.sessions);
         setSessionsError(null);
       } else {
-        const detail = await responseError(sessionsResponse);
         setSessions([]);
         setSessionsError(
-          sessionsResponse.status === 401 ? "会话列表需要 Gateway 鉴权" : detail.message,
+          sessionsOutcome.status === 401
+            ? "会话列表需要 Gateway 鉴权"
+            : sessionsOutcome.error.message,
         );
       }
     } catch (error) {
-      if (generation !== statusGeneration.current) return;
+      if (generation !== statusGeneration.current || controller.signal.aborted) return;
+      controller.abort();
       setOverview(null);
       setSessions([]);
       setStatusError(error instanceof Error ? error.message : "无法读取实时状态");
     } finally {
-      if (!silent) setRefreshing(false);
+      if (generation === statusGeneration.current && statusAbortRef.current === controller) {
+        statusAbortRef.current = null;
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -196,6 +239,7 @@ export function RealtimeDecisionPanel() {
 
   useEffect(() => {
     let cancelled = false;
+    const selection = selectionGate.begin();
     (async () => {
       try {
         const response = await fetch(DEMO_IMAGE_URL, { cache: "force-cache" });
@@ -203,22 +247,32 @@ export function RealtimeDecisionPanel() {
         const blob = await response.blob();
         const base64 = await fileToBase64(blob);
         const mime = blob.type || "image/png";
-        if (cancelled) return;
+        if (cancelled || !selectionGate.isCurrent(selection)) return;
         setImage({
           dataUrl: `data:${mime};base64,${base64}`,
           base64,
           mime,
           label: "演示帧 · Settings",
+          isBundledDemo: true,
         });
       } catch (error) {
-        if (cancelled) return;
+        if (cancelled || !selectionGate.isCurrent(selection)) return;
         setResultError(error instanceof Error ? error.message : "加载演示截图失败");
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [selectionGate]);
+
+  const cancelInFlightDecision = useCallback(() => {
+    decisionGate.invalidate();
+    const controller = decisionAbortRef.current;
+    decisionAbortRef.current = null;
+    controller?.abort();
+    pendingRef.current = false;
+    setPending(false);
+  }, [decisionGate]);
 
   const runDecision = useCallback(
     async (rawInstruction: string, sourceImage: ImageSource) => {
@@ -227,14 +281,24 @@ export function RealtimeDecisionPanel() {
       pendingRef.current = true;
       setPending(true);
       setResultError(null);
+      decisionAbortRef.current?.abort();
+      const controller = new AbortController();
+      decisionAbortRef.current = controller;
+      const run = decisionGate.begin();
       try {
-        const response = await fetch("/dashboard/api/realtime/decide", {
-          method: "POST",
-          headers: authHeaders(true),
-          body: JSON.stringify(buildDecideRequest(text, sourceImage.base64)),
-        });
+        const response = await fetchWithTimeout(
+          "/dashboard/api/realtime/decide",
+          {
+            method: "POST",
+            headers: authHeaders(true),
+            body: JSON.stringify(buildDecideRequest(text, sourceImage.base64)),
+            signal: controller.signal,
+          },
+        );
+        if (!decisionGate.isCurrent(run) || controller.signal.aborted) return;
         if (!response.ok) throw await responseError(response);
         const next = parseDecision(await response.json());
+        if (!decisionGate.isCurrent(run) || controller.signal.aborted) return;
         setDecision(next);
         setDecisionContext({ instruction: text, imageDataUrl: sourceImage.dataUrl });
         setHistory((previous) =>
@@ -248,32 +312,66 @@ export function RealtimeDecisionPanel() {
               imageBase64: sourceImage.base64,
               imageMime: sourceImage.mime,
               imageLabel: sourceImage.label,
+              imageIsBundledDemo: sourceImage.isBundledDemo,
             },
             ...previous,
           ].slice(0, 6),
         );
       } catch (error) {
+        if (!decisionGate.isCurrent(run) || controller.signal.aborted) return;
         setResultError(error instanceof Error ? error.message : "决策请求失败");
       } finally {
-        pendingRef.current = false;
-        setPending(false);
+        if (decisionAbortRef.current === controller) {
+          decisionAbortRef.current = null;
+          pendingRef.current = false;
+          if (decisionGate.isCurrent(run)) setPending(false);
+        }
       }
     },
-    [],
+    [decisionGate],
   );
 
   // The first visit runs one bundled synthetic demo frame against the live
-  // service. It never uploads or fabricates a decision when the model is down.
+  // service. An uploaded/private frame is never auto-submitted, even when the
+  // user selected it before the model finished loading.
   useEffect(() => {
-    if (autoRanRef.current) return;
-    if (!overview?.decision.reachable || !overview.decision.loaded) return;
-    if (!image || decision || pending || resultError) return;
-    autoRanRef.current = true;
+    if (
+      !shouldAutoRunDemo({
+        alreadyRan: autoRanRef.current,
+        imageIsBundledDemo: image?.isBundledDemo === true,
+        decisionOnline,
+        hasDecision: decision !== null,
+        pending,
+        hasError: resultError !== null,
+      })
+      || !image?.isBundledDemo
+    ) {
+      return;
+    }
+    const demoImage = image;
     const timer = window.setTimeout(() => {
-      void runDecision(DEFAULT_PROMPT.prompt, image);
+      if (autoRanRef.current) return;
+      autoRanRef.current = true;
+      void runDecision(DEFAULT_PROMPT.prompt, demoImage);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [overview, image, decision, pending, resultError, runDecision]);
+  }, [decisionOnline, image, decision, pending, resultError, runDecision]);
+
+  useEffect(
+    () => () => {
+      selectionGate.invalidate();
+      decisionGate.invalidate();
+      statusGeneration.current += 1;
+      const decisionController = decisionAbortRef.current;
+      decisionAbortRef.current = null;
+      decisionController?.abort();
+      const statusController = statusAbortRef.current;
+      statusAbortRef.current = null;
+      statusController?.abort();
+      pendingRef.current = false;
+    },
+    [decisionGate, selectionGate],
+  );
 
   const selectPreset = (prompt: string) => {
     setInstruction(prompt);
@@ -293,18 +391,26 @@ export function RealtimeDecisionPanel() {
       setResultError("截图超过 8 MiB 上限");
       return;
     }
+    const selection = selectionGate.begin();
+    cancelInFlightDecision();
     try {
       const base64 = await fileToBase64(file);
+      if (!selectionGate.isCurrent(selection)) return;
+      // A run started against the old preview while FileReader was pending is
+      // also superseded by the new frame.
+      cancelInFlightDecision();
       setImage({
         dataUrl: `data:${file.type};base64,${base64}`,
         base64,
         mime: file.type,
         label: file.name.length > 24 ? `${file.name.slice(0, 21)}…` : file.name,
+        isBundledDemo: false,
       });
       setDecision(null);
       setDecisionContext(null);
       setResultError(null);
     } catch (error) {
+      if (!selectionGate.isCurrent(selection)) return;
       setResultError(error instanceof Error ? error.message : "读取截图失败");
     }
   };
@@ -317,12 +423,15 @@ export function RealtimeDecisionPanel() {
   };
 
   const restoreHistory = (entry: HistoryEntry) => {
+    selectionGate.begin();
+    cancelInFlightDecision();
     setInstruction(entry.instruction);
     setImage({
       dataUrl: entry.imageDataUrl,
       base64: entry.imageBase64,
       mime: entry.imageMime,
       label: entry.imageLabel,
+      isBundledDemo: entry.imageIsBundledDemo,
     });
     setDecision(entry.decision);
     setDecisionContext({
@@ -451,6 +560,7 @@ export function RealtimeDecisionPanel() {
               loadSeconds: null,
               warmupSeconds: null,
               error: null,
+              loadError: null,
             },
           )}</strong>
           <p>
@@ -506,8 +616,14 @@ export function RealtimeDecisionPanel() {
           <div className="rt-alert-lines">
             {!decisionOnline && (
               <p>
-                <strong>Valen 决策服务离线</strong>
-                <code>pwsh scripts/run-decision-service.ps1 -Port 8088 -Quantization 4bit</code>
+                <strong>
+                  {overview.decision.reachable ? "Valen 模型未就绪" : "Valen 决策服务离线"}
+                </strong>
+                {overview.decision.loadError ? (
+                  <code title={overview.decision.loadError}>{overview.decision.loadError}</code>
+                ) : (
+                  <code>pwsh scripts/run-decision-service.ps1 -Port 8088 -Quantization 4bit</code>
+                )}
               </p>
             )}
             {!gatewayOnline && (

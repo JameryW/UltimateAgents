@@ -115,6 +115,21 @@ def test_replays_ignore_malformed_and_non_step_events():
     assert replays[0]["steps"][0]["started_at"] is None
 
 
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), float("nan")])
+def test_replays_skip_non_finite_numeric_fields(bad: float):
+    events = [
+        _event("t", "s", bad, "started", "2026-11-15T12:00:00+00:00"),
+        _event("t", "s", 0, "completed", "2026-11-15T12:01:00+00:00", percent=bad),
+    ]
+
+    replays = build_workflow_replays(events)
+
+    assert len(replays) == 1
+    assert [step["index"] for step in replays[0]["steps"]] == [0]
+    assert replays[0]["steps"][0]["status"] == "completed"
+    assert replays[0]["percent"] is None
+
+
 def test_replays_bound_runs_and_steps():
     events = []
     for run in range(3):

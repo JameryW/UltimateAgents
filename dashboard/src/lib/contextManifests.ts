@@ -139,7 +139,23 @@ export function appendManifestPage(
  */
 export function manifestRecordedAt(recorded_at?: number): string {
   if (typeof recorded_at !== "number" || !Number.isFinite(recorded_at)) return "";
-  return new Date(recorded_at * 1000).toISOString().slice(11, 19) + "Z";
+  const milliseconds = recorded_at * 1000;
+  // Date supports up to year 9999 for a four-digit YYYY; a corrupt/huge
+  // seconds value must omit the time rather than throw out of toISOString.
+  if (
+    !Number.isFinite(milliseconds) ||
+    Math.abs(milliseconds) > 253_402_300_799_999
+  ) {
+    return "";
+  }
+  try {
+    const iso = new Date(milliseconds).toISOString();
+    return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(iso)
+      ? `${iso.slice(11, 19)}Z`
+      : "";
+  } catch {
+    return "";
+  }
 }
 
 /**

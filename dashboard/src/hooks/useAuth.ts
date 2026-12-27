@@ -1,19 +1,52 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   clearStoredSession,
+  getGatewayToken,
+  getStoredGatewayExpiry,
+  getStoredSessionExpiry,
   getStoredToken,
+  isDirectorySessionToken,
+  storeGatewayCapability,
   storeSession,
 } from "@/lib/authStorage";
-import { fetchAuthStatus, loginWithCredentials } from "@/lib/authLogin";
+import {
+  AUTH_LOGIN_TIMEOUT_MS,
+  AUTH_SESSION_EXPIRED_MESSAGE,
+  AUTH_STATUS_TIMEOUT_MS,
+  authLoginErrorMessage,
+  authStatusErrorMessage,
+  fetchGatewayCapability,
+  fetchAuthStatus,
+  gatewayRefreshDelayMs,
+  loginWithCredentials,
+  revokeSession,
+  sessionExpiryMs,
+} from "@/lib/authLogin";
 
 export { getStoredToken } from "@/lib/authStorage";
 
 export interface AuthState {
   isAuthenticated: boolean;
   isChecking: boolean;
+  /**
+   * Legacy flag retained so older App code still compiles. Status/probe errors
+   * are fail-closed and never set this to true; use `statusError` + `retryStatus`.
+   */
   connectionError: boolean;
+  /** Human-readable status-probe failure shown while staying on the login screen. */
+  statusError: string | null;
+  /** Re-run `GET /dashboard/api/auth/status` after a probe failure. */
+  retryStatus: () => void;
   loginError: string | null;
   token: string | null;
+  /** Absolute epoch-millisecond deadline of the signed Dashboard session. */
+  expiresAt: number | null;
+  /** Absolute epoch-millisecond deadline of the short-lived Gateway capability. */
+  gatewayExpiresAt: number | null;
+  /** False for directory-user RBAC sessions, which use REST governance without a Gateway bearer. */
+  gatewayCapable: boolean;
+  /** Backend-reported session lifetime in seconds, when a fresh login supplied it. */
+  expiresIn: number | null;
   login: (username: string, password: string) => Promise<boolean>;
   logout: () => void;
 }
@@ -22,83 +55,229 @@ export interface AuthState {
  * Auth hook — gates the UI on the Dashboard API's own auth status.
  *
  * Flow:
- * 1. On mount, ask `GET /dashboard/api/auth/status` with the stored REST
- *    session (if any). Auth-disabled deployments and valid sessions enter
- *    directly; a required-but-invalid/missing session shows the login screen.
- *    Using the Dashboard status endpoint (rather than poking the Gateway)
- *    also makes a dashboard-only password deployment show the login form when
- *    the Gateway itself is open.
+ * 1. On mount (and on `retryStatus`), ask `GET /dashboard/api/auth/status`
+ *    with the stored REST session. Auth-disabled deployments and valid
+ *    sessions enter directly; a required-but-invalid/missing session stays on
+ *    the login screen. Any status HTTP/network/timeout error also stays
+ *    fail-closed on the login screen and surfaces `statusError`; it never
+ *    flips a legacy `connectionError` bypass.
  * 2. `login(username, password)` exchanges credentials at
  *    `POST /dashboard/api/auth/login`. The response carries a signed,
  *    short-lived session for REST/SSE and the Gateway bearer capability.
+ *    Both requests have a hard deadline (`AUTH_REQUEST_TIMEOUT_MS`), abort the
+ *    fetch, and leave the form usable after a timeout.
  * 3. Tokens persist in localStorage (`uc_dashboard_token` /
- *    `uc_gateway_token`) so a reload keeps the operator signed in until the
- *    session expires or they log out.
+ *    `uc_gateway_token`) plus `uc_session_expires_at`. The hook clears both
+ *    capabilities when the session expires; `getGatewayToken()` also refuses
+ *    to attach the Gateway bearer after the recorded deadline.
  */
 export function useAuth(): AuthState {
   const [token, setToken] = useState<string | null>(getStoredToken);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isChecking, setIsChecking] = useState(true);
-  const [connectionError, setConnectionError] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [expiresAt, setExpiresAt] = useState<number | null>(() => getStoredSessionExpiry());
+  const [gatewayExpiresAt, setGatewayExpiresAt] = useState<number | null>(() => getStoredGatewayExpiry());
+  const [expiresIn, setExpiresIn] = useState<number | null>(null);
+  const [checkAttempt, setCheckAttempt] = useState(0);
+  /** Invalidates late status/login responses after logout, retry, or a newer login. */
+  const authEpochRef = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
+    const epoch = authEpochRef.current;
+
     const checkAuth = async () => {
       try {
         const stored = getStoredToken();
-        const status = await fetchAuthStatus(fetch, stored);
-        if (cancelled) return;
+        const status = await fetchAuthStatus(
+          fetch,
+          stored,
+          controller.signal,
+          AUTH_STATUS_TIMEOUT_MS,
+        );
+        if (cancelled || epoch !== authEpochRef.current) return;
         if (!status.authRequired || status.authenticated) {
-          setConnectionError(false);
+          setStatusError(null);
+          setLoginError(null);
+          setToken(stored);
+          setExpiresAt(getStoredSessionExpiry(stored));
+          setGatewayExpiresAt(getStoredGatewayExpiry());
           setIsAuthenticated(true);
           return;
         }
-        if (stored !== null) {
-          clearStoredSession();
-          setToken(null);
-        }
-        setConnectionError(false);
+        if (stored !== null) clearStoredSession();
+        setToken(null);
+        setExpiresAt(null);
+        setGatewayExpiresAt(null);
+        setExpiresIn(null);
+        setStatusError(null);
         setIsAuthenticated(false);
-      } catch {
-        if (!cancelled) {
-          setConnectionError(true);
-          setIsAuthenticated(false);
-        }
+      } catch (error) {
+        if (cancelled || epoch !== authEpochRef.current) return;
+        // Fail closed: an unreachable/broken status probe must not reveal the
+        // command center. Keep stored tokens so a later retry or login can work.
+        setIsAuthenticated(false);
+        const message = authStatusErrorMessage(error);
+        setStatusError(message);
+        setLoginError(message);
+      } finally {
+        if (!cancelled && epoch === authEpochRef.current) setIsChecking(false);
       }
     };
-    void checkAuth().finally(() => {
-      if (!cancelled) setIsChecking(false);
-    });
+
+    void checkAuth();
     return () => {
       cancelled = true;
+      controller.abort();
     };
+  }, [checkAttempt]);
+
+  const retryStatus = useCallback(() => {
+    authEpochRef.current += 1;
+    setStatusError(null);
+    setLoginError(null);
+    setIsAuthenticated(false);
+    setIsChecking(true);
+    setCheckAttempt((attempt) => attempt + 1);
   }, []);
 
   const login = useCallback(async (username: string, password: string): Promise<boolean> => {
+    const epoch = ++authEpochRef.current;
     setLoginError(null);
-    setConnectionError(false);
-    const outcome = await loginWithCredentials(fetch, username, password);
+    setStatusError(null);
+    setIsAuthenticated(false);
+    let outcome;
+    try {
+      outcome = await loginWithCredentials(
+        fetch,
+        username,
+        password,
+        undefined,
+        AUTH_LOGIN_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (epoch !== authEpochRef.current) return false;
+      setLoginError(authLoginErrorMessage(error));
+      return false;
+    }
+    if (epoch !== authEpochRef.current) return false;
     if (!outcome.ok) {
-      // Keep the login screen mounted on every failure (wrong credentials,
-      // missing config, or an unreachable backend) and report the reason.
       setLoginError(outcome.message);
       return false;
     }
-    storeSession(outcome.session.accessToken, outcome.session.gatewayAccessToken);
+    const expiryMs = sessionExpiryMs(outcome.session);
+    const gatewayExpiryMs = outcome.session.gatewayAccessToken
+      ? sessionExpiryMs({
+          expiresAt: outcome.session.gatewayExpiresAt,
+          expiresIn: outcome.session.gatewayExpiresIn,
+        })
+      : null;
+    storeSession(
+      outcome.session.accessToken,
+      outcome.session.gatewayAccessToken,
+      expiryMs,
+      gatewayExpiryMs,
+    );
     setToken(outcome.session.accessToken);
+    setExpiresAt(expiryMs);
+    setGatewayExpiresAt(gatewayExpiryMs);
+    setExpiresIn(outcome.session.expiresIn > 0 ? outcome.session.expiresIn : null);
     setLoginError(null);
+    setStatusError(null);
+    setIsChecking(false);
     setIsAuthenticated(true);
     return true;
   }, []);
 
-  const logout = useCallback(() => {
+  const endSession = useCallback((message: string | null) => {
+    authEpochRef.current += 1;
     clearStoredSession();
     setToken(null);
     setIsAuthenticated(false);
-    setConnectionError(false);
-    setLoginError(null);
+    setStatusError(null);
+    setLoginError(message);
+    setIsChecking(false);
+    setExpiresAt(null);
+    setGatewayExpiresAt(null);
+    setExpiresIn(null);
   }, []);
 
-  return { isAuthenticated, isChecking, connectionError, loginError, token, login, logout };
+  const logout = useCallback(() => {
+    const session = getStoredToken();
+    const gateway = getGatewayToken();
+    if (session) void revokeSession(fetch, session, gateway);
+    endSession(null);
+  }, [endSession]);
+
+  // Expire the browser session at the deadline instead of waiting for a reload.
+  useEffect(() => {
+    if (!isAuthenticated || expiresAt === null) return;
+    const remaining = expiresAt - Date.now();
+    const delay = remaining <= 0 ? 0 : Math.min(remaining, 2_147_483_647);
+    const timer = window.setTimeout(() => endSession(AUTH_SESSION_EXPIRED_MESSAGE), delay);
+    return () => window.clearTimeout(timer);
+  }, [isAuthenticated, expiresAt, endSession]);
+
+  // Refresh the short-lived Gateway capability while the Dashboard session is
+  // alive. A legacy/static token has no recorded gateway deadline and keeps
+  // its historical behaviour; a signed capability is refreshed one minute
+  // before expiry and retried every 15 seconds after a transient failure.
+  useEffect(() => {
+    if (!isAuthenticated || expiresAt === null || token === null) return;
+    // Directory users never receive the shared Gateway capability; do not
+    // retry the owner-only exchange endpoint on a timer for these sessions.
+    if (isDirectorySessionToken(token)) return;
+    const gatewayToken = getGatewayToken();
+    const needsUpgrade = gatewayExpiresAt === null && (gatewayToken === "" || gatewayToken === null);
+    if (gatewayExpiresAt === null && !needsUpgrade) return;
+    let cancelled = false;
+    let controller: AbortController | null = null;
+    const delay = gatewayExpiresAt === null
+      ? 1_000
+      : (gatewayRefreshDelayMs(gatewayExpiresAt) ?? 1_000);
+    let timer: number;
+    const refresh = async () => {
+      if (cancelled) return;
+      const session = getStoredToken();
+      if (!session) return;
+      controller = new AbortController();
+      try {
+        const capability = await fetchGatewayCapability(fetch, session, controller.signal);
+        if (cancelled) return;
+        if (capability) {
+          storeGatewayCapability(capability.token, capability.expiresAtMs);
+          setGatewayExpiresAt(capability.expiresAtMs);
+          return;
+        }
+      } catch {
+        if (cancelled) return;
+      }
+      if (!cancelled) timer = window.setTimeout(() => void refresh(), 15_000);
+    };
+    timer = window.setTimeout(() => void refresh(), delay);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller?.abort();
+    };
+  }, [isAuthenticated, gatewayExpiresAt, expiresAt, token]);
+
+  return {
+    isAuthenticated,
+    isChecking,
+    connectionError: false,
+    statusError,
+    retryStatus,
+    loginError,
+    token,
+    expiresAt,
+    gatewayExpiresAt,
+    gatewayCapable: token === null || Boolean(getGatewayToken()),
+    expiresIn,
+    login,
+    logout,
+  };
 }

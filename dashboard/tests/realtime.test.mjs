@@ -95,6 +95,7 @@ test("overview parser projects live gateway and decision health", () => {
   assert.equal(overview.decision.model, "valen-cua-preview-v2");
   assert.equal(overview.decision.vramAllocatedGib, 3.096);
   assert.equal(overview.decision.maxImageEdge, 1024);
+  assert.equal(overview.decision.loadError, null);
   assert.equal(overview.checkedAt, "2026-12-26T05:00:00+00:00");
   assert.match(gatewayStatusText(overview.gateway), /1 \/ 64 会话/);
   assert.match(decisionStatusText(overview.decision), /valen-cua-preview-v2 · 就绪/);
@@ -153,10 +154,234 @@ test("decision parser rejects missing commands or unknown actions", () => {
   assert.throws(() => parseDecision({ ...DECISION_CLICK, commands: [] }), /没有可用命令/);
   assert.throws(() => parseDecision({ ...DECISION_CLICK, commands: [{ nope: true }] }), /没有可用命令/);
   assert.throws(() => parseDecision("not-json-object"), /格式无效/);
-  const minimal = parseDecision({ ...DECISION_CLICK, target: null, image: null, usage: null });
-  assert.equal(minimal.target, null);
-  assert.equal(minimal.image, null);
-  assert.equal(minimal.inputTokens, null);
+  const guarded = parseDecision({
+    ...DECISION_LABEL,
+    target_query: null,
+    target: null,
+    fallback_reason: "not_a_click_instruction",
+    image: null,
+    usage: null,
+  });
+  assert.equal(guarded.target, null);
+  assert.equal(guarded.image, null);
+  assert.equal(guarded.inputTokens, null);
+});
+
+test("decision parser requires coherent click evidence and exact move-then-click commands", () => {
+  const move = DECISION_CLICK.commands[0];
+  const click = DECISION_CLICK.commands[1];
+  assert.equal(parseDecision(DECISION_CLICK).action, "click");
+
+  assert.throws(
+    () => parseDecision({ ...DECISION_CLICK, commands: [move] }),
+    /命令链不一致/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_CLICK, commands: [click, move] }),
+    /命令链不一致/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_CLICK, commands: [move, click, { type: "computer.label", text: "extra" }] }),
+    /命令链不一致/,
+  );
+  assert.throws(
+    () => parseDecision({
+      ...DECISION_CLICK,
+      commands: [
+        { type: "computer.move", x: { absolute: 111 }, y: { absolute: 224 } },
+        click,
+      ],
+    }),
+    /坐标与命令不一致/,
+  );
+  assert.throws(() => parseDecision({ ...DECISION_CLICK, pixel: null }), /缺少 pixel/);
+  assert.throws(() => parseDecision({ ...DECISION_CLICK, target: null }), /缺少 target/);
+  assert.throws(
+    () => parseDecision({
+      ...DECISION_CLICK,
+      target: { ...DECISION_CLICK.target, confidence: 0.249 },
+    }),
+    /定位置信度不足/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_CLICK, intent: "background" }),
+    /意图不可执行/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_CLICK, intent_confidence: 0.149 }),
+    /意图置信度不足/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_CLICK, fallback_reason: "low_grounding_confidence" }),
+    /fallback_reason/,
+  );
+});
+
+test("decision parser refuses permissive defaults and missing evidence", () => {
+  for (const field of [
+    "confidence",
+    "intent_confidence",
+    "intent_threshold",
+    "min_click_confidence",
+    "decision_id",
+    "model",
+    "intent",
+    "fallback_reason",
+    "target_query",
+    "latency_ms",
+  ]) {
+    const incomplete = { ...DECISION_CLICK };
+    delete incomplete[field];
+    assert.throws(() => parseDecision(incomplete), new RegExp(field), field);
+  }
+  assert.throws(
+    () => parseDecision({ ...DECISION_CLICK, confidence: 1.2 }),
+    /confidence/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_CLICK, pixel: { x: -1, y: 223 } }),
+    /pixel/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_CLICK, pixel: { x: 111.5, y: 223 } }),
+    /pixel/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_CLICK, commands: [{ type: "computer.exec" }] }),
+    /没有可用命令/,
+  );
+});
+
+test("label decisions accept only one label command and a consistent fallback reason", () => {
+  assert.equal(parseDecision(DECISION_LABEL).action, "label");
+  const label = DECISION_LABEL.commands[0];
+
+  assert.throws(
+    () => parseDecision({
+      ...DECISION_LABEL,
+      commands: [DECISION_CLICK.commands[0], label],
+    }),
+    /label/,
+  );
+  assert.throws(
+    () => parseDecision({
+      ...DECISION_LABEL,
+      commands: [label, { type: "computer.keypress", key: "ENTER" }],
+    }),
+    /没有可用命令/,
+  );
+  assert.throws(
+    () => parseDecision({
+      ...DECISION_LABEL,
+      commands: [label, { type: "computer.label", text: "second label" }],
+    }),
+    /label/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_LABEL, commands: [{ type: "computer.exec" }] }),
+    /没有可用命令/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_LABEL, pixel: { x: 1, y: 1 } }),
+    /pixel/,
+  );
+  assert.throws(
+    () => parseDecision({ ...DECISION_LABEL, fallback_reason: null }),
+    /label/,
+  );
+  assert.throws(
+    () => parseDecision({
+      ...DECISION_LABEL,
+      target: { ...DECISION_LABEL.target, confidence: 0.9 },
+      fallback_reason: "low_grounding_confidence",
+    }),
+    /不一致/,
+  );
+  assert.throws(
+    () => parseDecision({
+      ...DECISION_LABEL,
+      fallback_reason: "intent_not_actionable",
+      intent: "new_instruction",
+    }),
+    /不一致/,
+  );
+  assert.throws(
+    () => parseDecision({
+      ...DECISION_LABEL,
+      fallback_reason: "low_intent_confidence",
+      intent_confidence: 0.151,
+    }),
+    /不一致/,
+  );
+  assert.throws(
+    () => parseDecision({
+      ...DECISION_LABEL,
+      fallback_reason: "not_a_click_instruction",
+    }),
+    /非点击指令/,
+  );
+
+  const lowIntent = parseDecision({
+    ...DECISION_LABEL,
+    intent_confidence: 0.05,
+    fallback_reason: "low_intent_confidence",
+    target: { ...DECISION_LABEL.target, confidence: 0.8 },
+  });
+  assert.equal(lowIntent.fallbackReason, "low_intent_confidence");
+  assert.equal(decisionPipeline(lowIntent)[3].tone, "guard");
+
+  // Valen rounds both fields to four decimals. A raw confidence just below
+  // the threshold can therefore arrive equal to it on a legitimate fallback.
+  const roundedBoundary = parseDecision({
+    ...DECISION_LABEL,
+    intent_confidence: 0.15,
+    fallback_reason: "low_intent_confidence",
+    target: { ...DECISION_LABEL.target, confidence: 0.25 },
+  });
+  assert.equal(roundedBoundary.action, "label");
+  const roundedGrounding = parseDecision({
+    ...DECISION_LABEL,
+    target: { ...DECISION_LABEL.target, confidence: 0.25 },
+    fallback_reason: "low_grounding_confidence",
+  });
+  assert.equal(roundedGrounding.action, "label");
+
+  const background = parseDecision({
+    ...DECISION_LABEL,
+    intent: "background",
+    intent_confidence: 0.96,
+    fallback_reason: "intent_not_actionable",
+    target: { ...DECISION_LABEL.target, confidence: 0.8 },
+  });
+  assert.equal(background.action, "label");
+  assert.equal(background.pixel, null);
+
+  const notClick = parseDecision({
+    ...DECISION_LABEL,
+    intent: "background",
+    intent_confidence: 0.96,
+    target_query: null,
+    target: null,
+    fallback_reason: "not_a_click_instruction",
+  });
+  assert.equal(notClick.target, null);
+  assert.equal(notClick.action, "label");
+});
+
+test("overview propagates Valen load_error without making a loaded model claim", () => {
+  const overview = parseRealtimeOverview({
+    checked_at: "2026-12-26T05:00:00+00:00",
+    gateway: { reachable: true },
+    decision: {
+      reachable: true,
+      loaded: false,
+      model: "valen-cua-preview-v2",
+      load_error: "CUDA out of memory while loading weights",
+    },
+  });
+  assert.equal(overview.decision.loaded, false);
+  assert.equal(overview.decision.loadError, "CUDA out of memory while loading weights");
+  assert.match(decisionStatusText(overview.decision), /模型加载失败.*CUDA out of memory/);
 });
 
 test("sessions parser normalizes live monitor rows", () => {

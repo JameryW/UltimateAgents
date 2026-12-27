@@ -21,6 +21,7 @@ Everything here is read-only; no event is mutated or re-published.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
@@ -69,9 +70,11 @@ def _timestamp(value: Any) -> datetime | None:
 def _as_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

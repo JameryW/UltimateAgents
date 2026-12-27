@@ -136,6 +136,27 @@ def test_requesting_forwards_the_agents_identity() -> None:
     }
 
 
+def test_requesting_passes_through_the_gateway_created_flag() -> None:
+    for created in (True, False):
+        client = FakeGovernanceClient(
+            {OP_APPROVAL_REQUEST: {"approval": PENDING, "created": created}}
+        )
+        response = TestClient(_app(client)).post(
+            "/api/approvals", json={"tool": "scale_workers"}
+        )
+        assert response.status_code == 200
+        assert response.json() == {"approval": PENDING, "created": created}
+
+    # An older gateway that omits the flag must not be made to look like a new
+    # request by the dashboard; the projection stays honest and omits it too.
+    client = FakeGovernanceClient({OP_APPROVAL_REQUEST: {"approval": PENDING}})
+    response = TestClient(_app(client)).post(
+        "/api/approvals", json={"tool": "scale_workers"}
+    )
+    assert response.status_code == 200
+    assert response.json() == {"approval": PENDING}
+
+
 def test_a_human_cannot_request_as_themselves() -> None:
     """`user` is refused here: the gateway records who asked, and a human asking
     themselves is not an approval loop — it is a button."""
@@ -372,6 +393,34 @@ def test_export_walks_the_gateway_pages_until_a_short_one() -> None:
         approval_api.EXPORT_PAGE_SIZE,
     ]
     assert all(payload["limit"] == approval_api.EXPORT_PAGE_SIZE for _, payload in client.calls)
+
+
+def test_export_follows_stable_cursor_and_deduplicates_replayed_ids() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def handler(payload: dict[str, Any]) -> dict[str, Any]:
+        calls.append(payload)
+        if payload.get("cursor") in ("", None):
+            return {"approvals": [_approval(10), _approval(9)], "next_cursor": "opaque-1"}
+        if payload.get("cursor") == "opaque-1":
+            # The replay of id 9 simulates a mixed-version/retrying gateway;
+            # the exported audit must still contain each approval once.
+            return {
+                "approvals": [_approval(9), _approval(8)],
+                "next_cursor": None,
+            }
+        raise AssertionError(f"unexpected cursor: {payload.get('cursor')!r}")
+
+    client = FakeGovernanceClient({OP_APPROVAL_LIST: handler})
+    response = TestClient(_app(client)).get("/api/approvals/export.csv")
+    assert response.status_code == 200
+    rows = _csv_rows(response)
+    ids = [row[0] for row in rows[1:]]
+    assert ids == ["apr-0010", "apr-0009", "apr-0008"]
+    assert response.headers["x-uc-approvals-returned"] == "3"
+    assert "x-uc-approvals-truncated" not in response.headers
+    assert [call["offset"] for call in calls] == [0, 0]
+    assert [call["cursor"] for call in calls] == ["", "opaque-1"]
 
 
 def test_export_says_so_when_it_hits_its_bound(monkeypatch: Any) -> None:

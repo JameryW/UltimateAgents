@@ -28,9 +28,11 @@ Honest limitations:
   The one mutating endpoint requires ``UC_DASHBOARD_TOKEN`` when that token is
   configured and is open when the deployment left it unset — the same rule the
   Rust gateway's auth interceptor applies.
-* ``attention.resolve`` always acts as a ``user`` principal. The dashboard has
-  no way to act as a service or an agent, by design: authority must not be
-  borrowed from the UI.
+* ``attention.resolve`` always acts as the configured dashboard operator
+  (``UC_OPERATOR_ID``, default ``operator``) with principal kind ``user``. The
+  dashboard has no way to act as a service or an agent, by design: authority
+  must not be borrowed from the UI or from an optional display name supplied
+  by the caller.
 * Attention items are re-projected through :class:`AttentionItem`, so the wire
   shape is exactly the contract and the order is canonical; a gateway field
   outside that contract is dropped here. Cases are forwarded verbatim, because
@@ -78,6 +80,11 @@ OP_CASE_GET = "case.get"
 TOKEN_ENV = "UC_DASHBOARD_TOKEN"
 BEARER_PREFIX = "Bearer "
 AUTH_CHECK_STATE_ATTR = "dashboard_auth_check"
+
+#: Governance identity for human actions taken through the dashboard. Kept
+#: aligned with approval_api's operator principal; never read from the body.
+OPERATOR_ENV = "UC_OPERATOR_ID"
+DEFAULT_OPERATOR = "operator"
 
 #: Default and maximum page size for the worklist / case list.
 DEFAULT_LIMIT = 100
@@ -253,6 +260,10 @@ def _limit(value: int) -> int:
     return max(0, min(limit, MAX_LIMIT))
 
 
+def _operator_principal_id() -> str:
+    return (os.environ.get(OPERATOR_ENV) or "").strip() or DEFAULT_OPERATOR
+
+
 def _project_items(raw: Any) -> list[AttentionItem]:
     """Project wire items and return them in canonical worklist order.
 
@@ -366,16 +377,18 @@ async def resolve_attention(attention_id: str, request: Request) -> Any:
         return JSONResponse({"error": "invalid_by"}, status_code=400)
     if detail is not None and not isinstance(detail, str):
         return JSONResponse({"error": "invalid_detail"}, status_code=400)
-    resolver = (by or "").strip() or "dashboard"
+    # Authorization and audit attribution both come from operator configuration.
+    # ``by`` is retained only as an accepted legacy field; it never selects the
+    # gateway principal or overrides the recorded human identity.
+    resolver = _operator_principal_id()
     payload: dict[str, Any] = {
         "attention_id": attention_id,
         "resolution_kind": normalized,
         # The UI never borrows a service or agent identity (see module docstring).
         "principal_kind": "user",
         "principal_id": resolver,
+        "by": resolver,
     }
-    if by:
-        payload["by"] = by
     if detail:
         payload["detail"] = detail
     try:

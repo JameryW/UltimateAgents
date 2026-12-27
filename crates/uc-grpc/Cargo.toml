@@ -23,6 +23,9 @@ async-stream = "0.3"
 tokio-stream = "0.1"
 futures = { workspace = true }
 uuid = { workspace = true }
+sha2 = { workspace = true }
+hmac = "0.12"
+base64 = "0.22"
 
 # NATS (feature-gated)
 async-nats = { workspace = true, optional = true }

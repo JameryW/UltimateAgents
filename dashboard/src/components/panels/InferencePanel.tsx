@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { getStoredToken } from "@/hooks/useAuth";
 import { cn } from "@/lib/utils";
 
+/* eslint-disable react-refresh/only-export-components -- exported pure operations helpers are unit-tested */
+
 interface Experiment {
   key: string;
   state: string;
@@ -14,12 +16,96 @@ interface Experiment {
 }
 interface Job { key: string; state: string; version: number; remote_id?: string; backend_id?: string }
 interface Resource { key: string; capacity: number; holders: Record<string, unknown>; queue: Array<{ operation_id: string }> }
-interface Operations { jobs: Job[]; resources: Resource[]; outbox: Record<string, { count: number; oldest_age_seconds: number }>; leases: Record<string, { count: number }> }
+export interface Operations {
+  jobs: Job[];
+  resources: Resource[];
+  outbox: Record<string, { count: number; oldest_age_seconds: number }>;
+  leases: Record<string, { count: number }>;
+  next_cursor?: string | null;
+}
 
 const ARTIFACT_NAMES = ["report.json", "benchmarks.json", "graph.json", "accepted.patch"] as const;
 const POLL_INTERVAL_MS = 5000;
 /** Frontend-only: flag panel stale when last successful poll exceeds ~2 intervals. */
 const STALE_AFTER_MS = POLL_INTERVAL_MS * 2;
+export const INFERENCE_OPERATIONS_PAGE_LIMIT = 500;
+export const INFERENCE_OPERATIONS_MAX_PAGES = 10;
+
+/** Query builder for one `/inference/operations` keyset page. */
+export function operationsPageQuery(
+  after = "",
+  limit = INFERENCE_OPERATIONS_PAGE_LIMIT,
+): string {
+  const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
+  const params = new URLSearchParams({ limit: String(safeLimit) });
+  if (after) params.set("after", after);
+  return `inference/operations?${params.toString()}`;
+}
+
+export function emptyOperations(): Operations {
+  return { jobs: [], resources: [], outbox: {}, leases: {}, next_cursor: null };
+}
+
+/**
+ * Fold one operations page into the accumulated view. Jobs/resources are
+ * keyed and de-duplicated; later pages (and later duplicates) win so a
+ * reconcile that changes a state/version is not hidden by an old copy.
+ */
+export function mergeOperationsPage(acc: Operations, page: Operations): Operations {
+  const jobs = new Map<string, Job>();
+  for (const job of acc.jobs) jobs.set(job.key, job);
+  for (const job of page.jobs) jobs.set(job.key, job);
+  const resources = new Map<string, Resource>();
+  for (const resource of acc.resources) resources.set(resource.key, resource);
+  for (const resource of page.resources) resources.set(resource.key, resource);
+  return {
+    jobs: [...jobs.values()],
+    resources: [...resources.values()],
+    outbox: page.outbox ?? acc.outbox,
+    leases: page.leases ?? acc.leases,
+    next_cursor: page.next_cursor ?? null,
+  };
+}
+
+export interface OperationsLoadResult {
+  operations: Operations;
+  pagesLoaded: number;
+  truncated: boolean;
+  nextCursor: string | null;
+}
+
+/**
+ * Exhaust the keyset-paginated operations endpoint with a page cap. Returning
+ * the remaining cursor lets the UI warn instead of pretending the recovery
+ * list is complete.
+ */
+export async function collectAllOperationsPages(
+  fetchPage: (after: string) => Promise<Operations>,
+  maxPages = INFERENCE_OPERATIONS_MAX_PAGES,
+): Promise<OperationsLoadResult> {
+  const cap = Math.max(1, Math.floor(maxPages));
+  let acc = emptyOperations();
+  let after = "";
+  let pagesLoaded = 0;
+  while (pagesLoaded < cap) {
+    const page = await fetchPage(after);
+    pagesLoaded += 1;
+    acc = mergeOperationsPage(acc, page);
+    const next = page.next_cursor ?? null;
+    if (!next) {
+      return { operations: { ...acc, next_cursor: null }, pagesLoaded, truncated: false, nextCursor: null };
+    }
+    // A repeated cursor cannot make progress; stop and tell the operator.
+    if (next === after) {
+      return { operations: acc, pagesLoaded, truncated: true, nextCursor: next };
+    }
+    if (pagesLoaded >= cap) {
+      return { operations: acc, pagesLoaded, truncated: true, nextCursor: next };
+    }
+    after = next;
+  }
+  return { operations: acc, pagesLoaded, truncated: true, nextCursor: acc.next_cursor ?? null };
+}
 
 export type InferenceStateTone = "healthy" | "fail" | "pending";
 
@@ -27,7 +113,6 @@ export type InferenceStateTone = "healthy" | "fail" | "pending";
  * Map experiment / job / verdict labels onto CC neon tones.
  * healthy/accepted → dispatch; fail/rejected → red; pending/unknown → amber/lead.
  */
-// eslint-disable-next-line react-refresh/only-export-components -- unit-tested helper
 export function inferenceStateTone(state: string | undefined | null): InferenceStateTone {
   const value = (state ?? "").toLowerCase();
   if (
@@ -398,6 +483,7 @@ export function InferenceBoard({
   terminal,
   cursor = "",
   nextCursor = null,
+  operationsTruncated = false,
   onCursorHome,
   onCursorNext,
   onDownload,
@@ -410,6 +496,7 @@ export function InferenceBoard({
   terminal: boolean;
   cursor?: string;
   nextCursor?: string | null;
+  operationsTruncated?: boolean;
   onCursorHome?: () => void;
   onCursorNext?: () => void;
   onDownload: (id: string, name: string) => void;
@@ -430,6 +517,15 @@ export function InferenceBoard({
         </p>
       )}
       <InferenceOpsStrip operations={operations} terminal={terminal} />
+      {operationsTruncated && (
+        <p
+          role="status"
+          className={cn(terminal ? "terminal-inference-error" : undefined)}
+          data-testid={terminal ? "terminal-inference-ops-truncated" : undefined}
+        >
+          操作记录超过单次加载上限，仅显示部分任务；恢复列表可能不完整。
+        </p>
+      )}
       <InferenceResourceRows resources={operations?.resources ?? []} terminal={terminal} />
       <InferenceExperimentRows experiments={experiments} terminal={terminal} onDownload={onDownload} />
       {!experiments.length && !error && (
@@ -514,6 +610,7 @@ export function InferencePanel({
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [stale, setStale] = useState(false);
+  const [operationsTruncated, setOperationsTruncated] = useState(false);
   const lastSuccessRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -522,15 +619,18 @@ export function InferencePanel({
     let staleTimer: ReturnType<typeof setInterval> | undefined;
     async function load() {
       try {
-        const [page, ops] = await Promise.all([
+        const [page, operationsResult] = await Promise.all([
           request<{ experiments: Experiment[]; next_cursor: string | null }>(`experiments?after=${encodeURIComponent(cursor)}`, controller.signal),
-          request<Operations>("inference/operations", controller.signal),
+          collectAllOperationsPages((after) =>
+            request<Operations>(operationsPageQuery(after), controller.signal)),
         ]);
+        const ops = operationsResult.operations;
         if (!Array.isArray(page.experiments) || !Array.isArray(ops.jobs) || !Array.isArray(ops.resources)) throw new Error("Invalid inference response");
         if (!controller.signal.aborted) {
           setExperiments(page.experiments);
           setNextCursor(page.next_cursor);
           setOperations(ops);
+          setOperationsTruncated(operationsResult.truncated);
           setError("");
           lastSuccessRef.current = Date.now();
           setStale(false);
@@ -582,6 +682,7 @@ export function InferencePanel({
       terminal={terminal}
       cursor={cursor}
       nextCursor={nextCursor}
+      operationsTruncated={operationsTruncated}
       onCursorHome={() => setCursor("")}
       onCursorNext={() => { if (nextCursor) setCursor(nextCursor); }}
       onDownload={(id, name) => { void download(id, name); }}

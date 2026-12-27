@@ -50,14 +50,17 @@ export interface KnowledgeOverview {
   pages?: KnowledgeOverviewCounts;
 }
 
-/** The endpoint URL for one task's overview, with the stored token appended. */
+/**
+ * The endpoint URL for one task's overview. Auth stays in the Authorization
+ * header (the panel uses getStoredToken); a bearer token is never appended to
+ * the URL where it would land in history, proxy logs and referrers.
+ */
 export function knowledgeOverviewQuery(
   taskId: string,
-  { limit, token }: { limit?: number; token?: string | null } = {},
+  { limit }: { limit?: number } = {},
 ): string {
   const params = [`task_id=${encodeURIComponent(taskId)}`];
   if (limit) params.push(`limit=${limit}`);
-  if (token) params.push(`token=${encodeURIComponent(token)}`);
   return `/dashboard/api/knowledge?${params.join("&")}`;
 }
 

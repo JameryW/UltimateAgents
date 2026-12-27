@@ -197,17 +197,11 @@ html:has(.home-page) {
 }
 
 .home-brand-mark {
-  display: grid;
+  display: block;
+  flex: none;
   width: 31px;
   height: 31px;
-  border: 1px solid rgba(126, 247, 204, 0.7);
   border-radius: 8px;
-  color: #8af6d1;
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: -0.08em;
-  place-items: center;
 }
 
 .home-brand strong,
@@ -1939,9 +1933,9 @@ body:has(.terminal-app) {
 .terminal-topbar-status small, .terminal-topbar-status time { color: var(--terminal-dim); font-size: 9px; }
 .terminal-topbar-connections { display: flex; align-items: center; gap: 8px; flex: none; }
 .terminal-topbar-connections .terminal-connection { font-size: 8px; white-space: nowrap; }
-.terminal-theme-toggle, .terminal-logout { display: inline-flex; align-items: center; justify-content: center; flex: none; border: 1px solid var(--terminal-border); border-radius: 3px; background: transparent; color: var(--terminal-muted); cursor: pointer; text-decoration: none; }
-.terminal-theme-toggle:hover, .terminal-logout:hover { border-color: var(--terminal-green); color: var(--terminal-green); background: rgba(131, 233, 141, .07); }
-.terminal-theme-toggle, .terminal-logout { width: 28px; height: 28px; font-size: 14px; }
+.terminal-logout { display: inline-flex; align-items: center; justify-content: center; flex: none; border: 1px solid var(--terminal-border); border-radius: 3px; background: transparent; color: var(--terminal-muted); cursor: pointer; text-decoration: none; }
+.terminal-logout:hover { border-color: var(--terminal-green); color: var(--terminal-green); background: rgba(131, 233, 141, .07); }
+.terminal-logout { width: 28px; height: 28px; font-size: 14px; }
 .terminal-mobile-actions, .terminal-mobile-nav, .terminal-connection-diagnostics, .terminal-fetch-warning { display: none; }
 
 .terminal-workspace { display: grid; grid-template-columns: 252px minmax(0, 1fr) 284px; min-height: 0; overflow: hidden; }
@@ -4525,11 +4519,6 @@ body:has(.terminal-app) {
 .terminal-app .terminal-data-view > * {
   transition: background-color .28s ease, color .28s ease, border-color .28s ease;
 }
-.terminal-theme-toggle {
-  transition: transform .3s ease, color .2s ease, border-color .2s ease;
-}
-.terminal-theme-toggle:active { transform: rotate(180deg); }
-
 /* Notice bar re-animates for every new message (keyed remount). */
 .terminal-notice { animation: uc-notice-in 220ms cubic-bezier(.2, .75, .3, 1) backwards; }
 
@@ -4569,8 +4558,7 @@ body:has(.terminal-app) {
   .terminal-app .terminal-keybar,
   .terminal-app .terminal-notice,
   .terminal-app .terminal-view-body,
-  .terminal-app .terminal-data-view > *,
-  .terminal-theme-toggle {
+  .terminal-app .terminal-data-view > * {
     transition: none !important;
   }
 }

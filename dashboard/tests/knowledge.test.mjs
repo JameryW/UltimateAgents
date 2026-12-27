@@ -22,15 +22,14 @@ const overview = (extra = {}) => ({
   ...extra,
 });
 
-test("the query encodes the task id and appends the stored token", () => {
+test("the query encodes the task id and never puts a stored token in the URL", () => {
   assert.equal(
     knowledgeOverviewQuery("task/1"),
     "/dashboard/api/knowledge?task_id=task%2F1",
   );
-  assert.equal(
-    knowledgeOverviewQuery("t1", { limit: 50, token: "a b" }),
-    "/dashboard/api/knowledge?task_id=t1&limit=50&token=a%20b",
-  );
+  const url = knowledgeOverviewQuery("t1", { limit: 50, token: "a b" });
+  assert.equal(url, "/dashboard/api/knowledge?task_id=t1&limit=50");
+  assert.ok(!url.includes("token="));
 });
 
 test("stage line says the stage and flags a truncated sample", () => {

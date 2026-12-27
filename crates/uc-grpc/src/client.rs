@@ -753,12 +753,17 @@ impl EngineApi for GrpcEngineClient {
         request: MemorySearchRequest,
     ) -> Result<MemorySearchResponse, EngineError> {
         let mut client = self.inner.clone();
-        let (scope_type, project_id) = match &request.scope {
+        let (scope_type, project_id, task_id) = match &request.scope {
             uc_types::MemorySearchScope::Project { project_id } => {
-                ("project".to_string(), project_id.clone())
+                ("project".to_string(), project_id.clone(), String::new())
             }
-            uc_types::MemorySearchScope::Global => ("global".to_string(), String::new()),
-            uc_types::MemorySearchScope::All => ("all".to_string(), String::new()),
+            uc_types::MemorySearchScope::Task { task_id } => {
+                ("task".to_string(), String::new(), task_id.clone())
+            }
+            uc_types::MemorySearchScope::Global => {
+                ("global".to_string(), String::new(), String::new())
+            }
+            uc_types::MemorySearchScope::All => ("all".to_string(), String::new(), String::new()),
         };
         let req = SearchMemoryRequest {
             query: request.query,
@@ -766,6 +771,7 @@ impl EngineApi for GrpcEngineClient {
             project_id,
             max_results: request.max_results,
             min_score: request.min_score,
+            task_id,
         };
         let response = client
             .search_memory(dashboard_request(req)?)

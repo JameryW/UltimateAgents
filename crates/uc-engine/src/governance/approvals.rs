@@ -26,12 +26,6 @@ use super::record_store::{NamespacedStore, RecordError, RecordStore};
 /// Namespace holding every approval document.
 pub const APPROVAL_NAMESPACE: &str = "approvals";
 
-/// Bounded scan for "is there a usable permit for this tool/case".
-///
-/// Approvals are human-paced, so a few hundred live documents is already a lot;
-/// the bound exists so a runaway requester cannot make authorization O(all history).
-const APPROVAL_SCAN_LIMIT: usize = 512;
-
 #[derive(Debug)]
 pub enum ApprovalStoreError {
     Store(RecordError),
@@ -39,6 +33,9 @@ pub enum ApprovalStoreError {
     Refused(ApprovalError),
     NotFound {
         id: String,
+    },
+    InvalidCursor {
+        cursor: String,
     },
 }
 
@@ -48,6 +45,9 @@ impl std::fmt::Display for ApprovalStoreError {
             ApprovalStoreError::Store(error) => write!(f, "approval store: {error}"),
             ApprovalStoreError::Refused(error) => write!(f, "{error}"),
             ApprovalStoreError::NotFound { id } => write!(f, "approval {id} does not exist"),
+            ApprovalStoreError::InvalidCursor { cursor } => {
+                write!(f, "invalid approval cursor '{cursor}'")
+            }
         }
     }
 }
@@ -85,26 +85,77 @@ impl ApprovalStore {
 
     /// Record a request.
     ///
-    /// Returns `(approval, created)`. A repeated request for the same action is not
-    /// an error: it converges on the existing document, which is what keeps an
-    /// agent's retry loop from filling the worklist with duplicates.
+    /// Returns `(approval, created)`. A repeated request while the same action
+    /// already has a live pending/approved document is not an error: it
+    /// converges on that document, which keeps an agent's retry loop from
+    /// filling the worklist with duplicates. Once the previous document is
+    /// terminal (rejected/expired/used) or has lapsed, the request creates a
+    /// fresh pending generation with its own key and `created = true`.
     pub async fn request(
         &self,
         approval: ToolApproval,
     ) -> Result<(ToolApproval, bool), ApprovalStoreError> {
+        let now = approval.requested_at;
         match self.view.put(&approval.id, &approval, Some(0)).await {
-            Ok(_) => Ok((approval, true)),
-            Err(RecordError::Conflict { .. }) => {
-                let existing =
-                    self.get(&approval.id)
-                        .await?
-                        .ok_or_else(|| ApprovalStoreError::NotFound {
-                            id: approval.id.clone(),
-                        })?;
-                Ok((existing.0, false))
-            }
-            Err(error) => Err(error.into()),
+            Ok(_) => return Ok((approval, true)),
+            Err(RecordError::Conflict { .. }) => {}
+            Err(error) => return Err(error.into()),
         }
+
+        // The base key already exists. A live pending/approved document for
+        // the same request material (including a previously allocated
+        // generation suffix) is the idempotent answer.
+        if let Some(existing) = self.live_matching_request(&approval, now).await? {
+            return Ok((existing, false));
+        }
+
+        // Base key is terminal or lapsed and no live generation exists: create
+        // a fresh pending document. Suffixes keep generations distinct without
+        // changing the base hash or the first request's id.
+        let mut generation: u64 = 2;
+        loop {
+            let candidate_id = format!("{}-{}", approval.id, generation);
+            let mut candidate = approval.clone();
+            candidate.id = candidate_id.clone();
+            match self.view.put(&candidate_id, &candidate, Some(0)).await {
+                Ok(_) => return Ok((candidate, true)),
+                Err(RecordError::Conflict { .. }) => {
+                    if let Some((existing, _version)) =
+                        self.view.get::<ToolApproval>(&candidate_id).await?
+                    {
+                        if live_for_request(&existing, &approval, now) {
+                            return Ok((existing, false));
+                        }
+                    }
+                    generation = generation.saturating_add(1);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    async fn live_matching_request(
+        &self,
+        approval: &ToolApproval,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ToolApproval>, ApprovalStoreError> {
+        let mut live: Vec<ToolApproval> = Vec::new();
+        for state in [ApprovalState::Pending, ApprovalState::Approved] {
+            live.extend(
+                self.view
+                    .list_eq::<ToolApproval>("state", state.as_str())
+                    .await?
+                    .into_iter()
+                    .map(|(candidate, _version)| candidate)
+                    .filter(|candidate| live_for_request(candidate, approval, now)),
+            );
+        }
+        live.sort_by(|a, b| {
+            a.requested_at
+                .cmp(&b.requested_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(live.into_iter().next())
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<(ToolApproval, u64)>, ApprovalStoreError> {
@@ -133,10 +184,15 @@ impl ApprovalStore {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<ToolApproval>, ApprovalStoreError> {
-        let mut approvals: Vec<ToolApproval> = self
-            .view
-            .list::<ToolApproval>(APPROVAL_SCAN_LIMIT)
-            .await?
+        let stored = match state {
+            Some(state) => {
+                self.view
+                    .list_eq::<ToolApproval>("state", state.as_str())
+                    .await?
+            }
+            None => self.view.list_all::<ToolApproval>().await?,
+        };
+        let mut approvals: Vec<ToolApproval> = stored
             .into_iter()
             .map(|(approval, _version)| approval)
             .filter(|approval| state.is_none_or(|state| approval.state == state))
@@ -147,6 +203,52 @@ impl ApprovalStore {
                 .then_with(|| a.id.cmp(&b.id))
         });
         Ok(approvals.into_iter().skip(offset).take(limit).collect())
+    }
+
+    /// Cursor-paginated listing for stable audit exports.
+    ///
+    /// The cursor anchors the last emitted `(requested_at, id)` position in the
+    /// newest-first order. Records created after the first page sort ahead of
+    /// the anchor; records whose state changes leave the filtered result but do
+    /// not shift the anchor, so remaining pages cannot skip a record.
+    pub async fn list_page_cursor(
+        &self,
+        state: Option<ApprovalState>,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<ToolApproval>, Option<String>), ApprovalStoreError> {
+        let stored = match state {
+            Some(state) => {
+                self.view
+                    .list_eq::<ToolApproval>("state", state.as_str())
+                    .await?
+            }
+            None => self.view.list_all::<ToolApproval>().await?,
+        };
+        let mut approvals: Vec<ToolApproval> = stored
+            .into_iter()
+            .map(|(approval, _version)| approval)
+            .collect();
+        approvals.sort_by(|a, b| {
+            b.requested_at
+                .cmp(&a.requested_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        if let Some(cursor) = cursor.filter(|value| !value.is_empty()) {
+            let anchor = decode_approval_cursor(cursor)?;
+            approvals.retain(|approval| {
+                approval.requested_at < anchor.0
+                    || (approval.requested_at == anchor.0 && approval.id > anchor.1)
+            });
+        }
+        let has_more = approvals.len() > limit;
+        let page: Vec<ToolApproval> = approvals.into_iter().take(limit).collect();
+        let next_cursor = if has_more {
+            page.last().map(encode_approval_cursor)
+        } else {
+            None
+        };
+        Ok((page, next_cursor))
     }
 
     /// A human allows the request.
@@ -223,7 +325,7 @@ impl ApprovalStore {
     ) -> Result<Option<ToolApproval>, ApprovalStoreError> {
         let mut candidates: Vec<ToolApproval> = self
             .view
-            .list::<ToolApproval>(APPROVAL_SCAN_LIMIT)
+            .list_eq::<ToolApproval>("state", ApprovalState::Approved.as_str())
             .await?
             .into_iter()
             .map(|(approval, _version)| approval)
@@ -273,7 +375,7 @@ impl ApprovalStore {
     ) -> Result<Option<ToolApproval>, ApprovalStoreError> {
         let mut candidates: Vec<(ToolApproval, u64)> = self
             .view
-            .list::<ToolApproval>(APPROVAL_SCAN_LIMIT)
+            .list_eq::<ToolApproval>("state", ApprovalState::Approved.as_str())
             .await?
             .into_iter()
             .filter(|(approval, _version)| {
@@ -317,7 +419,7 @@ impl ApprovalStore {
     ) -> Result<usize, ApprovalStoreError> {
         let pending: Vec<(ToolApproval, u64)> = self
             .view
-            .list::<ToolApproval>(APPROVAL_SCAN_LIMIT)
+            .list_eq::<ToolApproval>("state", ApprovalState::Pending.as_str())
             .await?
             .into_iter()
             .filter(|(approval, _version)| approval.is_pending() && now >= approval.expires_at)
@@ -342,6 +444,45 @@ impl ApprovalStore {
     pub fn default_ttl() -> Duration {
         Duration::minutes(APPROVAL_TTL_MINUTES)
     }
+}
+
+/// Same request material as the base approval id. Reason, TTL and wall-clock
+/// time are deliberately not part of the identity; a retry while the request is
+/// live must converge even if its human-readable reason changed.
+fn same_request_material(left: &ToolApproval, right: &ToolApproval) -> bool {
+    left.request.tool == right.request.tool
+        && left.request.case_id == right.request.case_id
+        && left.request.action_digest == right.request.action_digest
+        && left.request.requested_by == right.request.requested_by
+}
+
+/// A request can absorb retries only while it is a live pending question or a
+/// live unused permit. Rejected, expired and used documents never block a new
+/// request.
+fn live_for_request(existing: &ToolApproval, requested: &ToolApproval, now: DateTime<Utc>) -> bool {
+    matches!(
+        existing.state,
+        ApprovalState::Pending | ApprovalState::Approved
+    ) && now < existing.expires_at
+        && same_request_material(existing, requested)
+}
+
+fn encode_approval_cursor(approval: &ToolApproval) -> String {
+    format!("{}|{}", approval.requested_at.to_rfc3339(), approval.id)
+}
+
+fn decode_approval_cursor(cursor: &str) -> Result<(DateTime<Utc>, String), ApprovalStoreError> {
+    let invalid = || ApprovalStoreError::InvalidCursor {
+        cursor: cursor.to_string(),
+    };
+    let (timestamp, id) = cursor.split_once('|').ok_or_else(invalid)?;
+    if id.is_empty() {
+        return Err(invalid());
+    }
+    let requested_at = DateTime::parse_from_rfc3339(timestamp)
+        .map_err(|_| invalid())?
+        .with_timezone(&Utc);
+    Ok((requested_at, id.to_string()))
 }
 
 #[cfg(test)]
@@ -386,6 +527,71 @@ mod tests {
         assert!(!created, "a retry must not create a second approval");
         assert_eq!(first.id, second.id);
         assert_eq!(store.list(None, 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_request_can_be_raised_again_as_a_new_pending_generation() {
+        let store = store();
+        let approval = request("scale_workers", Some("case-1"));
+        let (first, created) = store.request(approval.clone()).await.unwrap();
+        assert!(created);
+        store
+            .approve(&first.id, &Principal::user("alice"), None, now())
+            .await
+            .unwrap();
+        let spent = store
+            .consume_approved("scale_workers", Some("case-1"), now())
+            .await
+            .unwrap()
+            .expect("usable permit");
+        assert_eq!(spent.id, first.id);
+        assert_eq!(spent.state, ApprovalState::Used);
+
+        let (second, created) = store.request(approval.clone()).await.unwrap();
+        assert!(created, "a terminal approval must not absorb a new request");
+        assert_ne!(second.id, first.id);
+        assert_eq!(second.state, ApprovalState::Pending);
+        assert!(second.is_decidable(now()));
+
+        let (retry, created) = store.request(approval).await.unwrap();
+        assert!(!created, "retrying the live generation remains idempotent");
+        assert_eq!(retry.id, second.id);
+    }
+
+    #[tokio::test]
+    async fn approval_lookups_see_permits_beyond_the_first_500_keys() {
+        let store = store();
+        let usher = request("other_tool", Some("clutter"));
+        let approved_clutter = usher
+            .approve(&Principal::user("alice"), None, now())
+            .unwrap();
+        for index in 0..520 {
+            let mut old = approved_clutter.clone();
+            old.id = format!("000-clutter-{index:04}");
+            old.request.case_id = Some(format!("clutter-{index}"));
+            store.view.put(&old.id, &old, Some(0)).await.unwrap();
+        }
+        let target = request("target_tool", Some("target-case"));
+        let (pending, _) = store.request(target).await.unwrap();
+        store
+            .approve(&pending.id, &Principal::user("alice"), None, now())
+            .await
+            .unwrap();
+
+        let found = store
+            .find_approved("target_tool", Some("target-case"), now())
+            .await
+            .unwrap()
+            .expect("target permit sorts after the old key window");
+        assert_eq!(found.id, pending.id);
+        let all = store.list_page(None, 1000, 0).await.unwrap();
+        assert_eq!(all.len(), 521, "listing is not capped at 512 documents");
+        let consumed = store
+            .consume_approved("target_tool", Some("target-case"), now())
+            .await
+            .unwrap()
+            .expect("target permit is consumable");
+        assert_eq!(consumed.id, pending.id);
     }
 
     #[tokio::test]
@@ -535,6 +741,72 @@ mod tests {
         let descending = times.clone();
         times.sort_by(|a, b| b.cmp(a));
         assert_eq!(times, descending);
+    }
+
+    #[tokio::test]
+    async fn cursor_pages_do_not_skip_when_a_pending_row_changes_state() {
+        let store = store();
+        let mut ids = Vec::new();
+        for index in 0..5 {
+            let approval = ToolApproval::request(
+                ApprovalRequest {
+                    tool: "scale_workers".to_string(),
+                    case_id: Some(format!("cursor-case-{index}")),
+                    project_id: None,
+                    action_digest: Some(format!("cursor-args-{index}")),
+                    requested_by: Principal::agent("executor"),
+                    reason: None,
+                },
+                now() + Duration::seconds(index as i64),
+                None,
+            );
+            let (stored, _) = store.request(approval).await.unwrap();
+            ids.push(stored.id);
+        }
+
+        let (first, cursor) = store
+            .list_page_cursor(Some(ApprovalState::Pending), 2, None)
+            .await
+            .unwrap();
+        assert_eq!(first.len(), 2);
+        let cursor = cursor.expect("more pending rows remain");
+
+        // Resolve a row that has not been emitted yet. Offset-based paging
+        // would shift `cursor-case-2` out of the next page.
+        store
+            .reject(&ids[1], &Principal::user("alice"), None, now())
+            .await
+            .unwrap();
+
+        let (second, next) = store
+            .list_page_cursor(Some(ApprovalState::Pending), 2, Some(&cursor))
+            .await
+            .unwrap();
+        let cases: Vec<String> = first
+            .into_iter()
+            .chain(second)
+            .filter_map(|approval| approval.request.case_id)
+            .collect();
+        assert_eq!(
+            cases,
+            vec![
+                "cursor-case-4".to_string(),
+                "cursor-case-3".to_string(),
+                "cursor-case-2".to_string(),
+                "cursor-case-0".to_string(),
+            ]
+        );
+        assert!(next.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_malformed_cursor_is_rejected() {
+        let store = store();
+        let error = store
+            .list_page_cursor(None, 10, Some("not-a-cursor"))
+            .await
+            .expect_err("malformed cursor");
+        assert!(matches!(error, ApprovalStoreError::InvalidCursor { .. }));
     }
 
     #[tokio::test]

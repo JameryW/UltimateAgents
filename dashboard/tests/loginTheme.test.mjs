@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { createServer } from "./vite-test-server.mjs";
 
 test("operator login defaults to dark and exposes an explicit dark/light switch", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { LoginScreen } = await vite.ssrLoadModule("/src/components/auth/LoginScreen.tsx");
     const dark = renderToStaticMarkup(React.createElement(LoginScreen, { onLogin: async () => true }));

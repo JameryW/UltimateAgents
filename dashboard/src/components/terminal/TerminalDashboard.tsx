@@ -12,13 +12,14 @@ import { RealtimeDecisionPanel } from "@/components/panels/RealtimeDecisionPanel
 import { ApprovalPanel } from "@/components/panels/ApprovalPanel";
 import { EffectQueue } from "@/components/panels/EffectQueuePanel";
 import { AttentionPanel } from "@/components/panels/AttentionPanel";
+import { EnterpriseGovernancePanel } from "@/components/panels/EnterpriseGovernancePanel";
 import { MemoryPanel } from "@/components/panels/MemoryPanel";
 import type { GrpcConnectionState, GrpcSubmitResult, GrpcTaskActionResult } from "@/hooks/useGrpcWeb";
 import type { DashboardConnectionState } from "@/hooks/useDashboardGrpc";
 import type { Theme } from "@/hooks/useTheme";
 import { useGovernanceCounts } from "@/hooks/useGovernanceCounts";
 import { formatGovernanceCounts } from "@/lib/governanceCounts";
-import { executeUcCommand } from "@/lib/ucCommands";
+import { executeUcCommand, resolveCommandSubmitProject } from "@/lib/ucCommands";
 import {
   LETTER_VIEWS,
   hashForView,
@@ -26,7 +27,8 @@ import {
   viewKeyHint,
   type TerminalView,
 } from "@/lib/terminalView";
-import { CommandPalette, type PaletteCommand } from "@/components/terminal/CommandPalette";
+import { CommandPalette, isComposingKeyboardEvent, type PaletteCommand } from "@/components/terminal/CommandPalette";
+import { BrandMark } from "@/components/ui/brand-mark";
 import "../../styles/dashboardPolish.css";
 
 // FileBrowser pulls in highlight.js, so it loads on demand the first time the
@@ -36,7 +38,7 @@ const FileBrowser = lazy(() =>
 );
 import { latestDashboardEvents, fetchDashboardEvents, mergeDashboardEvents } from "@/lib/dashboardEvents";
 import { getStoredToken } from "@/hooks/useAuth";
-import { aggregateSubtaskProgress, subtaskShortLabel } from "@/lib/taskProgress";
+import { aggregateSubtaskProgress, isSubtaskRunning, subtaskShortLabel } from "@/lib/taskProgress";
 import { statusBadgeClass } from "@/lib/utils";
 import type {
   DashboardEvent,
@@ -51,6 +53,7 @@ import type {
 
 const VIEWS: Array<{ id: TerminalView; label: string; meta: string; key: string; icon: string }> = [
   { id: "overview", label: "概览", meta: "CLUSTER", key: "1", icon: "◯" },
+  { id: "enterprise", label: "企业治理", meta: "GOVERNANCE", key: "G", icon: "⬢" },
   { id: "tasks", label: "任务", meta: "DAG", key: "2", icon: "▤" },
   { id: "workers", label: "工作节点", meta: "WORKERS", key: "3", icon: "⬡" },
   { id: "search", label: "检索", meta: "SEARCH", key: "4", icon: "⌕" },
@@ -158,8 +161,6 @@ function formatClock(date: Date): string {
 type BarTone = "green" | "blue" | "amber" | "orange" | "purple";
 
 const ACTIVE_TASK_STATUSES = new Set(["in_progress", "running", "planning", "assigned"]);
-const RUNNING_SUBTASK_STATUSES = new Set(["in_progress", "running", "assigned", "started", "executing"]);
-const DONE_SUBTASK_STATUSES = new Set(["completed", "done", "success", "succeeded"]);
 const TERMINAL_TASK_STATUSES = new Set(["completed", "failed", "cancelled", "canceled", "done"]);
 
 function MiniBar({ value, tone = "green" }: { value: number; tone?: BarTone }) {
@@ -280,19 +281,6 @@ export function shouldApplyCommandCenterDefaultDark(
   return theme === "light";
 }
 
-function isSubtaskDone(subtask: NonNullable<TaskSummary["subtasks"]>[number]): boolean {
-  return DONE_SUBTASK_STATUSES.has(subtask.status)
-    || subtask.step_status === "completed"
-    || percent(subtask.percent ?? 0) >= 100;
-}
-
-function isSubtaskRunning(subtask: NonNullable<TaskSummary["subtasks"]>[number]): boolean {
-  if (isSubtaskDone(subtask)) return false;
-  return RUNNING_SUBTASK_STATUSES.has(subtask.status)
-    || subtask.step_status === "started"
-    || (typeof subtask.percent === "number" && percent(subtask.percent) > 0 && percent(subtask.percent) < 100);
-}
-
 function collectSwarmCards(lead: TaskSummary | null, workers: WorkersData) {
   // Prefer live running subtasks; otherwise fall back to workers (not completed %).
   const runningSubtasks = (lead?.subtasks ?? [])
@@ -302,7 +290,7 @@ function collectSwarmCards(lead: TaskSummary | null, workers: WorkersData) {
       id: subtask.id,
       title: subtaskShortLabel(subtask.id),
       detail: subtask.phase || subtask.step_summary || subtask.description || "subtask",
-      value: percent(subtask.percent ?? 35),
+      value: percent(subtask.percent ?? 0),
       done: false,
       running: true,
     }));
@@ -618,19 +606,22 @@ function AdvisorPanel({
     const status = component.status.toLowerCase();
     return status !== "ok" && status !== "healthy" && status !== "idle";
   }));
-  const allComponentsHealthy = components.length > 0 && components.every((component) => {
+  const allComponentsHealthy = components.every((component) => {
     const status = component.status.toLowerCase();
     return status === "ok" || status === "healthy" || status === "idle";
   });
   const statusHealthy = health.status === "ok" || health.status === "healthy";
-  const healthLabel = statusHealthy || allComponentsHealthy ? "healthy" : health.status || "unknown";
+  const overallHealthy = statusHealthy && allComponentsHealthy;
+  const healthLabel = overallHealthy ? "healthy" : statusHealthy ? "degraded" : health.status || "unknown";
   const phase = preview
     ? "preview sample · waiting for gateway"
     : !connected
       ? "waiting for gateway"
-      : statusHealthy || allComponentsHealthy
+      : overallHealthy
         ? "cluster healthy"
-        : health.status || "checking health";
+        : statusHealthy
+          ? "cluster degraded"
+          : health.status || "checking health";
 
   return (
     <aside className={`cc-advisor ${compact ? "compact" : ""}${preview ? " preview" : ""}`} aria-label="Health advisor">
@@ -1267,10 +1258,13 @@ export function TerminalDashboard({
   const [fileBrowserNav, setFileBrowserNav] = useState<FileBrowserNavigateEvent | null>(null);
   const [fileBrowserOpen, setFileBrowserOpen] = useState(false);
   const helpOpenerRef = useRef<HTMLElement | null>(null);
+  const helpPanelRef = useRef<HTMLDivElement>(null);
   const fileBrowserOpenerRef = useRef<HTMLElement | null>(null);
   const [fileBrowserLabel, setFileBrowserLabel] = useState<string | null>(null);
   const commandRef = useRef<HTMLInputElement>(null);
   const historyRef = useRef<HTMLElement>(null);
+  const busyRef = useRef(false);
+  const initialHashSyncedRef = useRef(false);
   const appliedDefaultDarkRef = useRef(false);
   const openFileBrowser = useCallback((nav: FileBrowserNavigateEvent) => {
     fileBrowserOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -1312,6 +1306,10 @@ export function TerminalDashboard({
   }, [mobileMoreOpen]);
 
   useEffect(() => {
+    if (helpOpen) helpPanelRef.current?.focus();
+  }, [helpOpen]);
+
+  useEffect(() => {
     const timer = window.setInterval(() => setClock(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
@@ -1320,7 +1318,16 @@ export function TerminalDashboard({
   // follow back/forward navigation. Hash-only history moves fire `hashchange`.
   useEffect(() => {
     const next = hashForView(view);
-    if (window.location.hash !== next) window.history.pushState(null, "", next);
+    if (window.location.hash === next) {
+      initialHashSyncedRef.current = true;
+      return;
+    }
+    if (!initialHashSyncedRef.current) {
+      initialHashSyncedRef.current = true;
+      window.history.replaceState(null, "", next);
+    } else {
+      window.history.pushState(null, "", next);
+    }
   }, [view]);
 
   useEffect(() => {
@@ -1363,7 +1370,8 @@ export function TerminalDashboard({
   const selectedTaskForCommand = selectedTaskId ?? selectedTask?.id ?? tasks.tasks[0]?.id;
   const runCommand = useCallback(async (rawValue = command) => {
     const raw = rawValue.trim();
-    if (!raw) return;
+    if (!raw || busyRef.current) return;
+    busyRef.current = true;
     setLastCommand(raw);
     setBusy(true);
     try {
@@ -1382,9 +1390,27 @@ export function TerminalDashboard({
               subtasks: [],
             };
           }
-          const submitResult = await grpcSubmitTask(description, "");
+          const projectId = resolveCommandSubmitProject(
+            selectedTaskForCommand,
+            tasks.tasks,
+            typeof window !== "undefined" && typeof window.prompt === "function"
+              ? () => window.prompt("Project ID for this task:")
+              : undefined,
+          );
+          if (!projectId) {
+            setView("tasks");
+            return {
+              success: false,
+              taskId: "",
+              status: "Project required",
+              error: "project_id is required — select a task with a project or use the Tasks form",
+              subtaskCount: 0,
+              subtasks: [],
+            };
+          }
+          const submitResult = await grpcSubmitTask(description, projectId);
           if (submitResult.success) {
-            onOptimisticAdd(submitResult.taskId, description, "", submitResult.subtaskCount, submitResult.subtasks.map((subtask) => ({
+            onOptimisticAdd(submitResult.taskId, description, projectId, submitResult.subtaskCount, submitResult.subtasks.map((subtask) => ({
               id: subtask.id,
               description: subtask.description,
               status: subtask.status,
@@ -1399,10 +1425,11 @@ export function TerminalDashboard({
       if (result.view) setView(result.view);
       setNotice({ text: result.message, tone: result.tone });
     } finally {
+      busyRef.current = false;
       setBusy(false);
       setCommand("");
     }
-  }, [command, grpcSubmitTask, onCancelTask, onOptimisticAdd, onPauseTask, onRefresh, onResumeTask, onTaskCreated, selectedTaskForCommand]);
+  }, [command, grpcSubmitTask, onCancelTask, onOptimisticAdd, onPauseTask, onRefresh, onResumeTask, onTaskCreated, selectedTaskForCommand, tasks.tasks]);
   useEffect(() => {
     const isTypingTarget = () => {
       const active = document.activeElement;
@@ -1524,7 +1551,7 @@ export function TerminalDashboard({
     { id: "cmd-search", label: "检索代码 · search", hint: "进入 Search", keywords: "search 检索 搜索 代码", run: () => setView("search") },
     { id: "cmd-realtime", label: "实时决策 · realtime", hint: "Valen 画面决策", keywords: "realtime media 实时 决策 全双工 valen", run: () => setView("realtime") },
     { id: "cmd-logs", label: "事件日志 · logs", hint: "进入 Logs", keywords: "logs 日志 事件", run: () => setView("logs") },
-    { id: "cmd-refresh", label: "刷新数据 · refresh", hint: "重新拉取面板数据", keywords: "refresh 刷新 重载", run: () => { void onRefresh(); } },
+    { id: "cmd-refresh", label: "刷新数据 · refresh", hint: "重新拉取面板数据", keywords: "refresh 刷新 重载", run: () => runQuickCommand("refresh") },
     {
       id: "cmd-theme",
       label: "切换主题 · theme",
@@ -1536,10 +1563,10 @@ export function TerminalDashboard({
   ];
 
   return (
-    <div className={`terminal-app ${view === "overview" ? "cc-mode" : ""} ${view === "realtime" ? "rt-mode" : ""}`} data-theme={theme}>
+    <div className={`terminal-app ${view === "overview" ? "cc-mode" : ""} ${view === "realtime" ? "rt-mode" : ""} ${view === "enterprise" ? "ent-mode" : ""}`} data-theme={theme}>
       <header className="terminal-topbar">
         <div className="terminal-window-dots" aria-hidden="true"><i className="red" /><i className="yellow" /><i className="green" /></div>
-        <div className={`terminal-brand ${connected ? "online" : "offline"}`}><span className="terminal-brand-mark" aria-hidden="true">UA</span><span>ULTIMATE</span><strong>AGENTS</strong></div>
+        <div className={`terminal-brand ${connected ? "online" : "offline"}`}><BrandMark className="terminal-brand-mark" /><span>ULTIMATE</span><strong>AGENTS</strong></div>
         <div className="terminal-brand-tag">command center · live status</div>
         <nav className="terminal-tabs" aria-label="视图切换">
           <span className="terminal-tabs-label">视图</span>
@@ -1556,7 +1583,7 @@ export function TerminalDashboard({
         >
           <span key={theme} aria-hidden="true">{theme === "dark" ? "☾" : "☀"}</span>
         </button>
-        <button className="terminal-logout" onClick={onLogout} title="Logout">↪</button>
+        <button type="button" className="terminal-logout" onClick={onLogout} aria-label="退出登录" title="退出登录">↪</button>
       </header>
 
       <div className="terminal-mobile-actions" role="region" aria-label="快捷操作">
@@ -1570,7 +1597,7 @@ export function TerminalDashboard({
       </div>
 
       <div className="terminal-workspace">
-        {view !== "overview" && (
+        {view !== "overview" && view !== "enterprise" && (
           <aside className="terminal-command-rail">
             <div className="terminal-command-rail-title"><span>快捷操作</span><b>5</b></div>
             <div className="terminal-command-rail-hint">主操作 ×5 · history / 低频进 <kbd>Ctrl+K</kbd><br /><span>↵ 执行</span></div>
@@ -1593,6 +1620,7 @@ export function TerminalDashboard({
           <div className="terminal-panel-head"><div><h1>{currentView.label}</h1><span>uc / {currentView.meta.toLowerCase()}</span></div><div className={`terminal-panel-meta ${connected ? "online" : "offline"}`}><i />{health.version ?? "engine"} · {connected ? "connected" : "waiting"}</div></div>
           <div className="terminal-view-body">
             {view === "overview" && <OverviewView health={health} workers={workers} tasks={tasks} eventLog={eventLog} metrics={metrics} connected={connected} selectedTask={selectedTask} interactionLog={interactionLog} onView={setView} onSelectTask={onSelectTask} />}
+            {view === "enterprise" && <EnterpriseGovernancePanel />}
             {view === "tasks" && <div className="terminal-data-view terminal-task-layout">
               <TasksPanel data={tasks} interactionLog={interactionLog} onFlush={onFlush} onPauseTask={onPauseTask} onResumeTask={onResumeTask} onCancelTask={onCancelTask} stale={grpcStale} grpcSubmitTask={grpcSubmitTask} onTaskCreated={onTaskCreated} onOptimisticAdd={onOptimisticAdd} onSelectTask={onSelectTask} selectedTaskId={selectedTaskId} showInlineDetail={false} onNavigateFile={openFileBrowser} />
               <section className="terminal-task-history" ref={historyRef} aria-label="Selected task history">
@@ -1669,12 +1697,12 @@ export function TerminalDashboard({
           <div key={notice.text} className={`terminal-notice ${notice.tone}`}><span>❯</span>{notice.text}</div>
         </main>
 
-        {view !== "overview" && view !== "realtime" && <AdvisorRail connected={connected} workers={workers} tasks={tasks} eventLog={eventLog} health={health} metrics={metrics} onView={setView} />}
+        {view !== "overview" && view !== "realtime" && view !== "enterprise" && <AdvisorRail connected={connected} workers={workers} tasks={tasks} eventLog={eventLog} health={health} metrics={metrics} onView={setView} />}
       </div>
 
       <StatusPillBar connected={connected} grpcState={grpcState} dashGrpcState={dashGrpcState} workers={workers} tasks={tasks} eventLog={eventLog} />
-      <footer className="terminal-command-bar"><span>uc ❯</span><input ref={commandRef} value={command} onChange={(event) => setCommand(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void runCommand(); } }} placeholder='submit "fix flaky heartbeat test"' aria-label="uc 命令行" /><button className={busy ? "is-busy" : undefined} onClick={() => void runCommand()} disabled={!command.trim() || busy}>{busy ? "运行中" : "运行"}</button><kbd>↵</kbd><small>运行 · / 聚焦</small><span className="terminal-footer-status">{governanceCountsText ? `${governanceCountsText} · ` : ""}{connected ? "后端在线" : "后端离线"} · engine {health.version ?? "—"} · {lastUpdate ? new Date(lastUpdate).toLocaleTimeString() : "waiting"}</span></footer>
-      <div className="terminal-keybar" role="region" aria-label="Keyboard shortcuts"><span><kbd>Tab</kbd> 面板</span><span><kbd>{viewKeyHint(VIEWS.map((item) => item.key))}</kbd> 视图</span><span><kbd>↑↓</kbd> 主操作</span><span><kbd>⏎</kbd> 执行</span><span><kbd>/</kbd> 命令行</span><span><kbd>?</kbd> 帮助</span><span className="terminal-keybar-right">{connected ? "在线" : "离线"} · dashboard · MIT</span></div>
+      <footer className="terminal-command-bar"><span>uc ❯</span><input ref={commandRef} value={command} onChange={(event) => setCommand(event.target.value)} onKeyDown={(event) => { if (isComposingKeyboardEvent(event.nativeEvent)) return; if (event.key === "Enter") { event.preventDefault(); void runCommand(); } }} placeholder='submit "fix flaky heartbeat test"' aria-label="uc 命令行" /><button className={busy ? "is-busy" : undefined} onClick={() => void runCommand()} disabled={!command.trim() || busy}>{busy ? "运行中" : "运行"}</button><kbd>↵</kbd><small>运行 · / 聚焦</small><span className="terminal-footer-status">{governanceCountsText ? `${governanceCountsText} · ` : ""}{connected ? "后端在线" : "后端离线"} · engine {health.version ?? "—"} · {lastUpdate ? new Date(lastUpdate).toLocaleTimeString() : "waiting"}</span></footer>
+      <div className="terminal-keybar" role="region" aria-label="Keyboard shortcuts"><span><kbd>{viewKeyHint(VIEWS.map((item) => item.key))}</kbd> 视图</span><span><kbd>/</kbd> 命令行</span><span><kbd>⏎</kbd> 运行命令</span><span><kbd>Ctrl K</kbd> 命令面板</span><span><kbd>?</kbd> 帮助</span><span className="terminal-keybar-right">{connected ? "在线" : "离线"} · dashboard · MIT</span></div>
       <nav className="terminal-mobile-nav" aria-label="移动端视图导航">
         {MOBILE_PRIMARY_VIEW_ITEMS.map((item) => (
           <button
@@ -1749,6 +1777,15 @@ export function TerminalDashboard({
               ))}
             </div>
             <p className="terminal-more-hint">检索、记忆、推理与治理视图都在这里；桌面端可直接使用顶栏标签。</p>
+            <button
+              type="button"
+              className="terminal-more-logout"
+              onClick={() => { setMobileMoreOpen(false); onLogout(); }}
+            >
+              <span aria-hidden="true">↪</span>
+              <strong>退出登录</strong>
+              <small>LOG OUT</small>
+            </button>
           </section>
         </div>
       )}
@@ -1773,11 +1810,32 @@ export function TerminalDashboard({
       {helpOpen && (
         <div className="terminal-palette-backdrop" role="presentation" onClick={closeHelp}>
           <div
+            ref={helpPanelRef}
             className="terminal-palette terminal-help-panel"
             role="dialog"
             aria-modal="true"
             aria-label="Keyboard shortcuts"
+            tabIndex={-1}
             onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => {
+              if (event.key !== "Tab") return;
+              const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+                'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+              ));
+              if (focusable.length === 0) {
+                event.preventDefault();
+                return;
+              }
+              const first = focusable[0]!;
+              const last = focusable[focusable.length - 1]!;
+              if (event.shiftKey && (document.activeElement === first || document.activeElement === event.currentTarget)) {
+                event.preventDefault();
+                last.focus();
+              } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+              }
+            }}
           >
             <div className="terminal-help-head">
               <strong>键盘快捷键</strong>
@@ -1801,9 +1859,9 @@ export function TerminalDashboard({
                 <ul>
                   <li><kbd>Ctrl</kbd><kbd>K</kbd><span>命令面板</span></li>
                   <li><kbd>/</kbd><span>聚焦命令栏</span></li>
-                  <li><kbd>↑</kbd><kbd>↓</kbd><span>主操作</span></li>
-                  <li><kbd>⏎</kbd><span>执行命令</span></li>
-                  <li><kbd>Tab</kbd><span>面板切换</span></li>
+                  <li><kbd>⏎</kbd><span>在命令栏中执行</span></li>
+                  <li><kbd>Esc</kbd><span>关闭当前浮层</span></li>
+                  <li><kbd>?</kbd><span>打开或关闭本帮助</span></li>
                 </ul>
               </section>
             </div>

@@ -17,10 +17,15 @@ import io
 import json
 import logging
 import os
+import select
+import socket
+import sys
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections import deque
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -42,10 +47,123 @@ DEFAULT_MAX_BODY_BYTES = 32 * 1024 * 1024
 DEFAULT_MAX_IMAGE_EDGE = 1024
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8088
+DEFAULT_MAX_PENDING_DECISIONS = 8
 
 
 class ModelLoadError(RuntimeError):
     """Raised when the decision model cannot be loaded."""
+
+
+class InferenceQueueFullError(RuntimeError):
+    """Raised when too many decisions are already waiting for the GPU slot."""
+
+
+class InferenceWaitCancelledError(RuntimeError):
+    """Raised when a queued caller disconnected before reaching the model."""
+
+
+class InferenceCancelledError(RuntimeError):
+    """Raised inside a running forward pass when its caller disconnected."""
+
+
+class InferenceGate:
+    """FIFO admission gate around the single synchronous model slot.
+
+    Requests that are still *waiting* are cancelled by polling the caller socket
+    for EOF. Once admitted, a lightweight watcher keeps polling and sets a
+    cancellation event; cooperative model hooks observe that event between
+    decoder layers. The waiter queue is bounded so a burst of retries cannot pin
+    unbounded threads/memory behind a slow inference.
+    """
+
+    def __init__(self, max_pending: int = DEFAULT_MAX_PENDING_DECISIONS) -> None:
+        self.max_pending = max(0, int(max_pending))
+        self._condition = threading.Condition()
+        self._waiters: deque[object] = deque()
+        self._busy = False
+
+    @staticmethod
+    def _connection_closed(connection: Any) -> bool:
+        if connection is None:
+            return False
+        try:
+            readable, _, _ = select.select([connection], [], [], 0)
+            if not readable:
+                return False
+            # Request bytes have already been consumed. Readability with EOF
+            # (or a reset socket) means the caller is no longer waiting.
+            return connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
+    def acquire(self, connection: Any = None) -> None:
+        ticket = object()
+        with self._condition:
+            if (self._busy or self._waiters) and len(self._waiters) >= self.max_pending:
+                raise InferenceQueueFullError("decision inference queue is full")
+            self._waiters.append(ticket)
+            try:
+                while self._busy or self._waiters[0] is not ticket:
+                    if self._connection_closed(connection):
+                        raise InferenceWaitCancelledError("caller disconnected while queued")
+                    self._condition.wait(timeout=0.1)
+                self._waiters.popleft()
+                self._busy = True
+            except BaseException:
+                try:
+                    self._waiters.remove(ticket)
+                except ValueError:
+                    pass
+                self._condition.notify_all()
+                raise
+
+    def release(self) -> None:
+        with self._condition:
+            self._busy = False
+            self._condition.notify_all()
+
+    @property
+    def pending(self) -> int:
+        """Number of callers currently waiting for the inference slot."""
+        with self._condition:
+            return len(self._waiters)
+
+    @property
+    def busy(self) -> bool:
+        """Whether one caller currently owns the inference slot."""
+        with self._condition:
+            return self._busy
+
+    @classmethod
+    def _watch_connection(
+        cls, connection: Any, cancel_event: threading.Event, stop_event: threading.Event
+    ) -> None:
+        while not stop_event.wait(0.05):
+            if cls._connection_closed(connection):
+                cancel_event.set()
+                return
+
+    @contextmanager
+    def slot(self, connection: Any = None) -> Iterator[threading.Event]:
+        self.acquire(connection)
+        cancel_event = threading.Event()
+        stop_watcher = threading.Event()
+        watcher: threading.Thread | None = None
+        if connection is not None:
+            watcher = threading.Thread(
+                target=self._watch_connection,
+                args=(connection, cancel_event, stop_watcher),
+                name="valen-inference-disconnect-watch",
+                daemon=True,
+            )
+            watcher.start()
+        try:
+            yield cancel_event
+        finally:
+            stop_watcher.set()
+            if watcher is not None:
+                watcher.join(timeout=0.5)
+            self.release()
 
 
 def _decode_base64(value: Any, field: str) -> bytes:
@@ -168,6 +286,11 @@ class ValenDecisionEngine:
         self.warmup_seconds = 0.0
         self.load_error: str | None = None
         self._infer_lock = threading.Lock()
+        self.supports_cancellation = False
+        self.cancellable_layers = 0
+        self.cancelled_before_forward = 0
+        self.cancelled_in_forward = 0
+        self.cancelled_after_forward = 0
 
     def _resolve_source(self) -> str:
         source = self.model_source
@@ -197,6 +320,48 @@ class ValenDecisionEngine:
             return "4bit" if total_gib <= 10.5 else "none"
         return "none"
 
+    @contextmanager
+    def _paced_model_materialization(self) -> Iterator[None]:
+        """Work around a Windows safetensors/PyTorch lazy-slice loader crash.
+
+        On this workstation transformers 5.14's synchronous on-the-fly
+        quantization can hit a native access violation while materializing
+        PySafeSlice objects. Touching the lazy slice metadata and yielding to
+        stdout for each tensor (the same behavior as a traced load) makes the
+        load reproducible; restore the upstream function immediately after.
+        Other platforms and already-patched loaders are left untouched.
+        """
+        if sys.platform != "win32":
+            yield
+            return
+        try:
+            from transformers import core_model_loading as cml
+
+            original = getattr(cml, "_materialize_copy", None)
+        except Exception:
+            original = None
+        if original is None:
+            yield
+            return
+        count = 0
+
+        def _guarded_materialize(tensor: Any, device: Any = None, dtype: Any = None) -> Any:
+            nonlocal count
+            count += 1
+            getattr(tensor, "shape", None)
+            print(".", end="", file=sys.stdout, flush=True)
+            return original(tensor, device=device, dtype=dtype)
+
+        cml._materialize_copy = _guarded_materialize
+        LOGGER.info("using paced safetensors materialization for Windows model load")
+        try:
+            yield
+        finally:
+            cml._materialize_copy = original
+            if count:
+                print(f" ({count} tensors)", file=sys.stdout, flush=True)
+            LOGGER.info("model materialization complete tensors=%d", count)
+
     def load(self) -> None:
         started = time.perf_counter()
         try:
@@ -220,47 +385,56 @@ class ValenDecisionEngine:
             "attn_implementation": "sdpa",
         }
         try:
-            if quantization == "4bit":
-                from transformers import BitsAndBytesConfig
+            with self._paced_model_materialization():
+                if quantization == "4bit":
+                    from transformers import BitsAndBytesConfig
 
-                bnb_config = BitsAndBytesConfig(
-                    load_in_4bit=True,
-                    bnb_4bit_quant_type="nf4",
-                    bnb_4bit_compute_dtype=torch.bfloat16,
-                    bnb_4bit_use_double_quant=True,
-                )
-                model = AutoModel.from_pretrained(
-                    source,
-                    quantization_config=bnb_config,
-                    device_map={"": 0},
-                    low_cpu_mem_usage=True,
-                    dtype=torch.bfloat16,
-                    **kwargs,
-                )
-                resolved_device = "cuda:0"
-            elif quantization == "8bit":
-                from transformers import BitsAndBytesConfig
+                    bnb_config = BitsAndBytesConfig(
+                        load_in_4bit=True,
+                        bnb_4bit_quant_type="nf4",
+                        bnb_4bit_compute_dtype=torch.bfloat16,
+                        bnb_4bit_use_double_quant=True,
+                    )
+                    model = AutoModel.from_pretrained(
+                        source,
+                        quantization_config=bnb_config,
+                        device_map={"": 0},
+                        low_cpu_mem_usage=True,
+                        dtype=torch.bfloat16,
+                        **kwargs,
+                    )
+                    resolved_device = "cuda:0"
+                elif quantization == "8bit":
+                    from transformers import BitsAndBytesConfig
 
-                model = AutoModel.from_pretrained(
-                    source,
-                    quantization_config=BitsAndBytesConfig(load_in_8bit=True),
-                    device_map={"": 0},
-                    low_cpu_mem_usage=True,
-                    dtype=torch.bfloat16,
-                    **kwargs,
-                )
-                resolved_device = "cuda:0"
-            else:
-                dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
-                model = AutoModel.from_pretrained(source, dtype=dtype, **kwargs)
-                resolved_device = self.device or ("cuda:0" if torch.cuda.is_available() else "cpu")
-                model = model.to(resolved_device)
+                    model = AutoModel.from_pretrained(
+                        source,
+                        quantization_config=BitsAndBytesConfig(load_in_8bit=True),
+                        device_map={"": 0},
+                        low_cpu_mem_usage=True,
+                        dtype=torch.bfloat16,
+                        **kwargs,
+                    )
+                    resolved_device = "cuda:0"
+                else:
+                    dtype = torch.bfloat16 if torch.cuda.is_available() else torch.float32
+                    model = AutoModel.from_pretrained(source, dtype=dtype, **kwargs)
+                    resolved_device = self.device or (
+                        "cuda:0" if torch.cuda.is_available() else "cpu"
+                    )
+                    model = model.to(resolved_device)
         except Exception as exc:
             self.load_error = f"{type(exc).__name__}: {exc}"
             raise ModelLoadError(f"failed to load decision model: {self.load_error}") from exc
 
         model.eval()
         self.model = model
+        LOGGER.info("inspecting decision model for cooperative cancellation layers")
+        self.cancellable_layers = sum(
+            1 for module in model.modules() if type(module).__name__ == "Qwen3_5DecoderLayer"
+        )
+        self.supports_cancellation = self.cancellable_layers > 0
+        LOGGER.info("decision model cancellable_layers=%d", self.cancellable_layers)
         self.quantization = quantization
         self.resolved_device = resolved_device
         self.resolved_source = source
@@ -320,11 +494,32 @@ class ValenDecisionEngine:
             "load_seconds": round(self.load_seconds, 3),
             "warmup_seconds": round(self.warmup_seconds, 3),
             "load_error": self.load_error,
+            "supports_cancellation": self.supports_cancellation,
+            "cancellable_layers": self.cancellable_layers,
+            "cancelled_before_forward": self.cancelled_before_forward,
+            "cancelled_in_forward": self.cancelled_in_forward,
+            "cancelled_after_forward": self.cancelled_after_forward,
         }
         payload.update(self._gpu_stats())
         return payload
 
-    def infer(self, body: Mapping[str, Any]) -> dict[str, Any]:
+    def _register_cancellation_hooks(self, cancel_event: threading.Event) -> list[Any]:
+        """Abort a running forward pass between decoder layers on disconnect."""
+        handles: list[Any] = []
+
+        def _check(_module: Any, _inputs: Any) -> None:
+            if cancel_event.is_set():
+                self.cancelled_in_forward = getattr(self, "cancelled_in_forward", 0) + 1
+                raise InferenceCancelledError("caller disconnected during model inference")
+
+        for module in self.model.modules():
+            if type(module).__name__ == "Qwen3_5DecoderLayer":
+                handles.append(module.register_forward_pre_hook(_check))
+        return handles
+
+    def infer(
+        self, body: Mapping[str, Any], *, cancel_event: threading.Event | None = None
+    ) -> dict[str, Any]:
         if not self.loaded or self.model is None:
             raise RuntimeError("decision model is not loaded")
         if not isinstance(body, Mapping):
@@ -344,7 +539,20 @@ class ValenDecisionEngine:
 
         started = time.perf_counter()
         with self._infer_lock, self.torch.inference_mode():
-            result = self.model.predict(model_request)
+            hooks: list[Any] = []
+            if cancel_event is not None and self.supports_cancellation:
+                if cancel_event.is_set():
+                    self.cancelled_before_forward += 1
+                    raise InferenceCancelledError("caller disconnected before model inference")
+                hooks = self._register_cancellation_hooks(cancel_event)
+            try:
+                result = self.model.predict(model_request)
+            finally:
+                for handle in hooks:
+                    handle.remove()
+            if cancel_event is not None and cancel_event.is_set():
+                self.cancelled_after_forward += 1
+                raise InferenceCancelledError("caller disconnected during model inference")
         latency_ms = round((time.perf_counter() - started) * 1000.0, 2)
         decision = build_decision(
             result,
@@ -387,9 +595,13 @@ class DecisionHTTPServer(ThreadingHTTPServer):
         handler: Any,
         engine: Any,
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        max_pending: int = DEFAULT_MAX_PENDING_DECISIONS,
     ) -> None:
         self.engine = engine
         self.max_body_bytes = int(max_body_bytes)
+        self.inference_gate = InferenceGate(max_pending)
+        self.cancelled_waiting = 0
+        self.cancelled_running = 0
         super().__init__(server_address, handler)
 
 
@@ -421,6 +633,13 @@ class DecisionRequestHandler(BaseHTTPRequestHandler):
                 LOGGER.exception("health check failed")
                 self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "health_failed", type(exc).__name__)
                 return
+            payload["inference"] = {
+                "busy": self.server.inference_gate.busy,
+                "pending": self.server.inference_gate.pending,
+                "max_pending": self.server.inference_gate.max_pending,
+                "cancelled_waiting": self.server.cancelled_waiting,
+                "cancelled_running": self.server.cancelled_running,
+            }
             self._send_json(HTTPStatus.OK, {"status": "ok", **payload})
             return
         if path == "/v1/model":
@@ -468,7 +687,28 @@ class DecisionRequestHandler(BaseHTTPRequestHandler):
             )
             return
         try:
-            response = self.server.engine.infer(body)
+            with self.server.inference_gate.slot(self.connection) as cancel_event:
+                if getattr(self.server.engine, "supports_cancellation", False):
+                    response = self.server.engine.infer(body, cancel_event=cancel_event)
+                else:
+                    response = self.server.engine.infer(body)
+        except InferenceCancelledError:
+            self.server.cancelled_running += 1
+            LOGGER.info("running decision cancelled after caller disconnected")
+            self.close_connection = True
+            return
+        except InferenceWaitCancelledError:
+            self.server.cancelled_waiting += 1
+            LOGGER.info("queued decision cancelled after caller disconnected")
+            self.close_connection = True
+            return
+        except InferenceQueueFullError:
+            self._error(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                "inference_busy",
+                "decision inference queue is full; retry shortly",
+            )
+            return
         except ValueError as exc:
             self._error(HTTPStatus.BAD_REQUEST, "invalid_request", str(exc)[:300])
             return
@@ -488,8 +728,11 @@ def create_server(
     port: int = DEFAULT_PORT,
     *,
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+    max_pending: int = DEFAULT_MAX_PENDING_DECISIONS,
 ) -> DecisionHTTPServer:
-    return DecisionHTTPServer((host, port), DecisionRequestHandler, engine, max_body_bytes)
+    return DecisionHTTPServer(
+        (host, port), DecisionRequestHandler, engine, max_body_bytes, max_pending
+    )
 
 
 def _env_float(name: str, default: float) -> float:
@@ -558,6 +801,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=_env_float("UC_DECISION_MIN_INTENT_CONFIDENCE", DEFAULT_MIN_INTENT_CONFIDENCE),
     )
     parser.add_argument(
+        "--max-pending",
+        type=int,
+        default=_env_int("UC_DECISION_MAX_PENDING", DEFAULT_MAX_PENDING_DECISIONS),
+        help="Maximum callers waiting for the single GPU inference slot (0 disables queuing).",
+    )
+    parser.add_argument(
         "--no-download",
         action="store_true",
         help="Fail instead of downloading the model snapshot from Hugging Face.",
@@ -598,7 +847,7 @@ def main(argv: list | None = None) -> int:
         health.get("load_seconds", 0.0),
         health.get("vram_allocated_gib"),
     )
-    server = create_server(engine, args.host, args.port)
+    server = create_server(engine, args.host, args.port, max_pending=args.max_pending)
     LOGGER.info("decision service listening on http://%s:%s", args.host, server.server_address[1])
     try:
         server.serve_forever()

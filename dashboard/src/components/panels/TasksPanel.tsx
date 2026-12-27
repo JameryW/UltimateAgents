@@ -4,11 +4,22 @@ import { Badge } from "@/components/ui/badge";
 import { taskListProgressChip } from "@/lib/taskProgress";
 import { cn, truncate, shortId, statusBadgeClass } from "@/lib/utils";
 
-// ponytail: format task duration from created_at to now/completed_at
-function formatTaskDuration(createdAt: string, completedAt?: string): string {
+const LIVE_TASK_STATUSES = new Set(["in_progress", "inprogress", "running", "planning", "pending", "submitted", "assigned", "paused"]);
+
+/** End of the displayed task interval: now for live work, last update for terminal work. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure duration helper is unit-tested
+export function taskDisplayEndMs(task: Pick<TaskSummary, "status" | "updated_at">, now = Date.now()): number {
+  if (LIVE_TASK_STATUSES.has(task.status)) return now;
+  const updated = Date.parse(task.updated_at);
+  return Number.isFinite(updated) ? updated : now;
+}
+
+// ponytail: format task duration from created_at to now/end_at
+// eslint-disable-next-line react-refresh/only-export-components -- pure duration helper is unit-tested
+export function formatTaskDuration(createdAt: string, endAt?: string): string {
   const start = new Date(createdAt).getTime();
   if (isNaN(start)) return "";
-  const end = completedAt ? new Date(completedAt).getTime() : Date.now();
+  const end = endAt ? new Date(endAt).getTime() : Date.now();
   if (isNaN(end)) return "";
   const diffMs = end - start;
   if (diffMs < 0) return "";
@@ -33,8 +44,8 @@ function sortTasks(tasks: TaskSummary[], sort: SortKey): TaskSummary[] {
     case "duration": {
       const now = Date.now();
       sorted.sort((a, b) => {
-        const da = now - new Date(a.created_at).getTime();
-        const db = now - new Date(b.created_at).getTime();
+        const da = taskDisplayEndMs(a, now) - new Date(a.created_at).getTime();
+        const db = taskDisplayEndMs(b, now) - new Date(b.created_at).getTime();
         return db - da; // longest first
       });
       break;
@@ -110,6 +121,21 @@ export function TasksPanel({ data, interactionLog, onFlush, onPauseTask, onResum
       sortKey,
     );
   }, [data.tasks, projectFilter, search, sortKey, statusFilter]);
+
+  // Do not strand an invisible filter when the last matching status/project
+  // disappears from the live data (the controls themselves unmount).
+  useEffect(() => {
+    if (statusFilter && !(statusFilter in data.status_counts)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clear a stale derived filter when its option disappears
+      setStatusFilter(null);
+    }
+  }, [data.status_counts, statusFilter]);
+  useEffect(() => {
+    if (projectFilter && !uniqueProjects.includes(projectFilter)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- clear a stale derived filter when its option disappears
+      setProjectFilter(null);
+    }
+  }, [projectFilter, uniqueProjects]);
 
   // ponytail: auto-expand and scroll to highlighted task after submit
   useEffect(() => {
@@ -356,7 +382,7 @@ export function TasksPanel({ data, interactionLog, onFlush, onPauseTask, onResum
                   <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] mt-0.5">
                     <span className="font-mono">{shortId(task.id)}</span>
                     {task.project_id && <span>proj: {shortId(task.project_id)}</span>}
-                    <span className="text-cyan-400/70">{formatTaskDuration(task.created_at, task.updated_at)}</span>
+                    <span className="text-cyan-400/70">{formatTaskDuration(task.created_at, LIVE_TASK_STATUSES.has(task.status) ? undefined : task.updated_at)}</span>
                   </div>
                 </div>
 

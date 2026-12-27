@@ -2646,22 +2646,76 @@ class Worker:
         own task graph and packs them within the retrieval budget. Below stage
         ``graph`` this returns ``([], {})``: the read face is opt-in, and its
         summary carries counts/tokens only - never claim statements.
+
+        Curated enterprise knowledge that passed human review and publication is
+        a separate, explicitly published source. It is also packed here from
+        the exact ``subtask.project_id`` only and can be disabled with
+        ``UC_ENTERPRISE_KB_CONTEXT=0``. Drafts never enter a prompt.
         """
 
+        items: list[Any] = []
+        summary: dict[str, Any] = {}
         stage = rollout.stage_from_env()
-        if not rollout.graph_sharing_enabled(stage):
+        if rollout.graph_sharing_enabled(stage) and subtask.parent_id:
+            try:
+                state = await self._domain_state()
+                ledger = EvidenceLedger(state, stage=stage)
+                scope = KnowledgeScope(graph_id=subtask.parent_id)
+                items, summary = await asyncio.to_thread(
+                    knowledge_context_items, ledger, scope=scope
+                )
+            except Exception:
+                logger.debug("graph knowledge read failed", exc_info=True)
+                items, summary = [], {}
+
+        curated_items, curated_summary = await self._curated_knowledge_context_items(subtask)
+        if curated_summary.get("published_matches", 0) > 0:
+            items = list(items) + list(curated_items)
+            if summary:
+                summary = dict(summary)
+                summary["curated_knowledge"] = curated_summary
+            else:
+                summary = {"curated_knowledge": curated_summary}
+        return items, summary
+
+    async def _curated_knowledge_context_items(
+        self, subtask: Subtask
+    ) -> tuple[list[Any], dict[str, Any]]:
+        """Published curated knowledge for this subtask's exact project.
+
+        Best-effort like the other knowledge hooks: a storage/read failure never
+        fails a task and the summary stays counts-only. The feature can be
+        switched off with ``UC_ENTERPRISE_KB_CONTEXT=0``.
+        """
+
+        enabled = os.environ.get("UC_ENTERPRISE_KB_CONTEXT", "1").strip().lower()
+        if enabled in ("0", "false", "off", "no", "disabled"):
             return [], {}
-        if not subtask.parent_id:
+        project_id = str(getattr(subtask, "project_id", "") or "").strip().lower()
+        query = " ".join(
+            part
+            for part in (
+                str(getattr(subtask, "description", "") or "").strip(),
+                str(getattr(subtask, "user_request", "") or "").strip(),
+                str(getattr(subtask, "expected_output", "") or "").strip(),
+            )
+            if part
+        )
+        if not project_id or not query:
             return [], {}
         try:
             state = await self._domain_state()
-            ledger = EvidenceLedger(state, stage=stage)
-            scope = KnowledgeScope(graph_id=subtask.parent_id)
+            from ultimate_agents.enterprise.knowledge import curated_knowledge_context_items
+
             return await asyncio.to_thread(
-                knowledge_context_items, ledger, scope=scope
+                curated_knowledge_context_items,
+                state,
+                project_id=project_id,
+                query=query[:2000],
+                budget_tokens=rollout.retrieval_budget_tokens(),
             )
         except Exception:
-            logger.debug("graph knowledge read failed", exc_info=True)
+            logger.debug("curated enterprise knowledge read failed", exc_info=True)
             return [], {}
 
     def _focus_begin(self, subtask: Subtask) -> None:

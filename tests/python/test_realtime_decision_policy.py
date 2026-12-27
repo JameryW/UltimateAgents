@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import threading
+import time
 from typing import Any
 
 import pytest
@@ -14,7 +16,14 @@ from ultimate_agents.realtime.decision_policy import (
     build_questions,
     extract_click_target,
 )
-from ultimate_agents.realtime.decision_server import create_server
+from ultimate_agents.realtime.decision_server import (
+    InferenceCancelledError,
+    InferenceGate,
+    InferenceQueueFullError,
+    InferenceWaitCancelledError,
+    ValenDecisionEngine,
+    create_server,
+)
 
 
 def _result(intent: str = "new_instruction", confidence: float = 0.88, bbox: Any = None) -> dict:
@@ -226,10 +235,54 @@ class _FakeEngine:
         return {"action": "label", "intent": "background", "commands": []}
 
 
+class _BlockingEngine(_FakeEngine):
+    def __init__(self) -> None:
+        super().__init__()
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.calls = 0
+
+    def infer(self, body: dict) -> dict:
+        self.calls += 1
+        self.started.set()
+        if not self.release.wait(timeout=5):
+            raise RuntimeError("test engine release timed out")
+        return super().infer(body)
+
+
+class _CancellableBlockingEngine(_FakeEngine):
+    supports_cancellation = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+        self.started = threading.Event()
+        self.cancel_seen = threading.Event()
+
+    def infer(self, body: dict, *, cancel_event: Any = None) -> dict:
+        self.calls += 1
+        if self.calls == 1:
+            self.started.set()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if cancel_event is not None and cancel_event.is_set():
+                    self.cancel_seen.set()
+                    raise InferenceCancelledError("caller disconnected during model inference")
+                time.sleep(0.01)
+            raise RuntimeError("test cancellation was not delivered")
+        return super().infer(body)
+
+
 class _RunningServer:
-    def __init__(self, engine: Any, max_body_bytes: int = 1024 * 1024) -> None:
+    def __init__(
+        self, engine: Any, max_body_bytes: int = 1024 * 1024, max_pending: int = 8
+    ) -> None:
         self.server = create_server(
-            engine, "127.0.0.1", 0, max_body_bytes=max_body_bytes
+            engine,
+            "127.0.0.1",
+            0,
+            max_body_bytes=max_body_bytes,
+            max_pending=max_pending,
         )
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -322,3 +375,242 @@ class TestDecisionHttpService:
             )
             assert status == 413
             assert body["error"]["code"] == "payload_too_large"
+
+    def test_queued_caller_that_disconnects_never_reaches_the_model(self) -> None:
+        engine = _BlockingEngine()
+        payload = json.dumps(
+            {"instruction": "Click Save", "frame": {"image_base64": "AAAA"}}
+        ).encode("utf-8")
+        with _RunningServer(engine, max_pending=2) as running:
+            first_result: list[tuple[int, dict]] = []
+
+            def first_request() -> None:
+                first_result.append(
+                    running.request(
+                        "POST",
+                        "/v1/decide",
+                        body=payload,
+                        headers={"Content-Type": "application/json"},
+                    )
+                )
+
+            first = threading.Thread(target=first_request)
+            first.start()
+            assert engine.started.wait(timeout=2)
+
+            # Occupy the single pending slot, then abandon that HTTP client.
+            conn = http.client.HTTPConnection("127.0.0.1", running.port, timeout=5)
+            conn.request(
+                "POST",
+                "/v1/decide",
+                body=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            deadline = time.monotonic() + 2
+            while running.server.inference_gate.pending < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert running.server.inference_gate.pending == 1
+            conn.close()
+            deadline = time.monotonic() + 2
+            while running.server.inference_gate.pending > 0 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert running.server.inference_gate.pending == 0, "disconnect removes the waiter"
+
+            engine.release.set()
+            first.join(timeout=3)
+            assert not first.is_alive()
+            assert first_result and first_result[0][0] == 200
+            assert engine.calls == 1, "the abandoned queued request was never inferred"
+
+            # The gate recovers and serves a later request normally.
+            status, body = running.request(
+                "POST",
+                "/v1/decide",
+                body=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            assert status == 200
+            assert body["action"] == "label"
+            assert engine.calls == 2
+
+    def test_full_inference_queue_returns_429(self) -> None:
+        engine = _BlockingEngine()
+        payload = json.dumps(
+            {"instruction": "Click Save", "frame": {"image_base64": "AAAA"}}
+        ).encode("utf-8")
+        with _RunningServer(engine, max_pending=1) as running:
+            first = threading.Thread(
+                target=lambda: running.request(
+                    "POST",
+                    "/v1/decide",
+                    body=payload,
+                    headers={"Content-Type": "application/json"},
+                )
+            )
+            first.start()
+            assert engine.started.wait(timeout=2)
+
+            waiter_result: list[tuple[int, dict] | Exception] = []
+
+            def waiting_request() -> None:
+                try:
+                    waiter_result.append(
+                        running.request(
+                            "POST",
+                            "/v1/decide",
+                            body=payload,
+                            headers={"Content-Type": "application/json"},
+                        )
+                    )
+                except Exception as exc:  # pragma: no cover - timeout path is a test failure
+                    waiter_result.append(exc)
+
+            waiter = threading.Thread(target=waiting_request)
+            waiter.start()
+            deadline = time.monotonic() + 2
+            while running.server.inference_gate.pending < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert running.server.inference_gate.pending == 1
+            status, body = running.request(
+                "POST",
+                "/v1/decide",
+                body=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            assert status == 429
+            assert body["error"]["code"] == "inference_busy"
+
+            engine.release.set()
+            first.join(timeout=3)
+            waiter.join(timeout=3)
+            assert not first.is_alive() and not waiter.is_alive()
+            assert isinstance(waiter_result[0], tuple) and waiter_result[0][0] == 200
+            assert engine.calls == 2
+
+    def test_running_inference_is_cancelled_when_client_disconnects(self) -> None:
+        engine = _CancellableBlockingEngine()
+        payload = json.dumps(
+            {"instruction": "Click Save", "frame": {"image_base64": "AAAA"}}
+        ).encode("utf-8")
+        with _RunningServer(engine, max_pending=2) as running:
+            conn = http.client.HTTPConnection("127.0.0.1", running.port, timeout=5)
+            conn.request(
+                "POST",
+                "/v1/decide",
+                body=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            assert engine.started.wait(timeout=2)
+            conn.close()
+            assert engine.cancel_seen.wait(timeout=2), "watcher signals a running inference"
+
+            # The cancelled call raised out of the engine and released the slot;
+            # the next caller is served immediately without waiting for it.
+            status, body = running.request(
+                "POST",
+                "/v1/decide",
+                body=payload,
+                headers={"Content-Type": "application/json"},
+            )
+            assert status == 200 and body["action"] == "label"
+            assert engine.calls == 2
+            status, health = running.request("GET", "/health")
+            assert status == 200
+            assert health["inference"]["cancelled_running"] == 1
+            assert health["inference"]["max_pending"] == 2
+
+
+class TestInferenceGate:
+    def test_disconnected_waiter_is_removed_before_slot_release(self) -> None:
+        gate = InferenceGate(max_pending=2)
+        gate.acquire(None)
+        server_sock, client_sock = socket.socketpair()
+        errors: list[BaseException] = []
+
+        def wait_for_slot() -> None:
+            try:
+                gate.acquire(server_sock)
+            except BaseException as exc:
+                errors.append(exc)
+
+        waiter = threading.Thread(target=wait_for_slot)
+        waiter.start()
+        time.sleep(0.1)
+        client_sock.close()
+        waiter.join(timeout=2)
+        try:
+            assert not waiter.is_alive()
+            assert len(errors) == 1 and isinstance(errors[0], InferenceWaitCancelledError)
+        finally:
+            gate.release()
+            server_sock.close()
+
+    def test_pending_capacity_is_bounded_and_recovers_after_release(self) -> None:
+        gate = InferenceGate(max_pending=1)
+        gate.acquire(None)
+        acquired = threading.Event()
+        errors: list[BaseException] = []
+
+        def waiter() -> None:
+            try:
+                gate.acquire(None)
+                acquired.set()
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+            finally:
+                gate.release()
+
+        thread = threading.Thread(target=waiter)
+        thread.start()
+        time.sleep(0.1)
+        with pytest.raises(InferenceQueueFullError):
+            gate.acquire(None)
+        gate.release()
+        thread.join(timeout=2)
+        assert acquired.is_set()
+        assert not errors
+
+    def test_decoder_layer_hooks_abort_forward_and_remove_cleanly(self) -> None:
+        class _Handle:
+            def __init__(self, hooks, hook) -> None:
+                self._hooks = hooks
+                self._hook = hook
+
+            def remove(self) -> None:
+                self._hooks.remove(self._hook)
+
+        class _DecoderLayer:
+            def __init__(self) -> None:
+                self.hooks: list[Any] = []
+
+            def register_forward_pre_hook(self, hook: Any) -> _Handle:
+                self.hooks.append(hook)
+                return _Handle(self.hooks, hook)
+
+            def forward(self) -> None:
+                for hook in list(self.hooks):
+                    hook(self, ())
+
+        _DecoderLayer.__name__ = "Qwen3_5DecoderLayer"
+
+        class _Model:
+            def __init__(self) -> None:
+                self.layer = _DecoderLayer()
+                self.other = object()
+
+            def modules(self):
+                return [self, self.layer, self.other]
+
+        engine = object.__new__(ValenDecisionEngine)
+        engine.model = _Model()
+        cancel_event = threading.Event()
+        handles = engine._register_cancellation_hooks(cancel_event)
+        assert len(handles) == 1
+        engine.model.layer.forward()
+        cancel_event.set()
+        with pytest.raises(InferenceCancelledError):
+            engine.model.layer.forward()
+        for handle in handles:
+            handle.remove()
+        assert engine.model.layer.hooks == []
+        engine.model.layer.forward()

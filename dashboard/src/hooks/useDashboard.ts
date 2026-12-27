@@ -1,5 +1,23 @@
 import { useState, useCallback, useRef } from "react";
-import { ignoresLateStart, normalizeTaskSnapshot, restoreCancelledTasks, retryParentState, snapshotParentState, terminalEventStatus } from "@/lib/taskSnapshots";
+import {
+  applyTaskLifecycleStatus,
+  clearTaskRetryReopenedMarker,
+  getSubtaskAttempt,
+  ignoresLateStart,
+  isRetryableSubtaskFailure,
+  markTaskRetryReopened,
+  mergeProgressEvent,
+  mergeSubtaskEvent,
+  normalizeTaskSnapshot,
+  resetSubtaskForAuthoritativeRetry,
+  restoreCancelledTasks,
+  retryParentState,
+  rollbackOptimisticTaskStatuses,
+  shouldPreferIncomingSubtask,
+  snapshotParentState,
+  taskEventContentKey,
+} from "@/lib/taskSnapshots";
+import type { AttemptAwareSubtask, OptimisticStatusMutation, TaskStatusSnapshot } from "@/lib/taskSnapshots";
 import type {
   TaskEvent,
   HealthData,
@@ -25,11 +43,6 @@ const EVENT_LOG_MAX_ENTRIES = 200;
 
 /** Dedup window in ms — events with the same key within this window are dropped. */
 const DEDUP_WINDOW_MS = 5000;
-
-/** Build a dedup key for a task event. */
-function dedupEventKey(ev: TaskEvent): string {
-  return `${ev.type}:${ev.task_id}:${ev.subtask_id ?? ""}:${ev.timestamp}`;
-}
 
 function dashboardEventKey(ev: DashboardEvent): string {
   const taskId = typeof ev.details?.task_id === "string" ? ev.details.task_id : "";
@@ -121,7 +134,10 @@ export function useDashboard() {
   // Handle SSE/gRPC-Web real-time task event (with dedup)
   const handleTaskEvent = useCallback((ev: TaskEvent) => {
     // ── Dedup: drop events we've already processed within the window ──
-    const key = dedupEventKey(ev);
+    // Content-based rather than timestamp-based: the same event can arrive
+    // through WatchTask, WatchDashboard, and SSE with different receipt
+    // times, while two same-type events with distinct payloads are real state.
+    const key = taskEventContentKey(ev);
     const now = Date.now();
     const seen = dedupRef.current.get(key);
     if (seen !== undefined && now - seen < DEDUP_WINDOW_MS) {
@@ -226,42 +242,24 @@ export function useDashboard() {
         });
         break;
       }
-      case "task_completed": {
-        setTasks((prev) => {
-          const tasks = prev.tasks.map((t) =>
-            t.id === tid ? { ...t, status: "completed" as const, updated_at: ev.timestamp } : t
-          );
-          const status_counts = recountStatus(tasks);
-          return { ...prev, tasks, status_counts, pending_task_count: status_counts.pending ?? status_counts.submitted ?? 0 };
-        });
-        break;
-      }
       case "task_failed":
-      case "task_cancelled": {
-        setTasks((prev) => {
-          const tasks = prev.tasks.map((t) =>
-            t.id === tid ? { ...t, status: terminalEventStatus(ev.type, t.status), updated_at: ev.timestamp } : t
-          );
-          const status_counts = recountStatus(tasks);
-          return { ...prev, tasks, status_counts, pending_task_count: status_counts.pending ?? status_counts.submitted ?? 0 };
-        });
-        break;
-      }
-      case "task_paused": {
-        setTasks((prev) => {
-          const tasks = prev.tasks.map((t) =>
-            t.id === tid ? { ...t, status: "paused" as const, updated_at: ev.timestamp } : t
-          );
-          const status_counts = recountStatus(tasks);
-          return { ...prev, tasks, status_counts, pending_task_count: status_counts.pending ?? status_counts.submitted ?? 0 };
-        });
-        break;
-      }
+      case "task_cancelled":
+      case "task_completed":
+      case "task_paused":
       case "task_resumed": {
         setTasks((prev) => {
-          const tasks = prev.tasks.map((t) =>
-            t.id === tid ? { ...t, status: "in_progress" as const, updated_at: ev.timestamp } : t
-          );
+          let changed = false;
+          const tasks = prev.tasks.map((t) => {
+            if (t.id !== tid) return t;
+            const nextStatus = applyTaskLifecycleStatus(t, ev.type, ev.timestamp);
+            if (!nextStatus) return t;
+            changed = true;
+            const updated = { ...t, ...nextStatus };
+            return ev.type === "task_resumed" && t.status === "failed"
+              ? markTaskRetryReopened(updated, ev.timestamp)
+              : clearTaskRetryReopenedMarker(updated);
+          });
+          if (!changed) return prev;
           const status_counts = recountStatus(tasks);
           return { ...prev, tasks, status_counts, pending_task_count: status_counts.pending ?? status_counts.submitted ?? 0 };
         });
@@ -298,15 +296,35 @@ export function useDashboard() {
           const tasks = prev.tasks.map((t) => {
             if (t.id !== tid) return t;
             const subtasks = mergeSubtaskEvent(t.subtasks ?? [], ev);
-            // If unrecoverable, mark parent task failed too
+            // A retryable attempt failure is progress, not a terminal parent
+            // failure. Reopen a parent a previously misclassified stream
+            // marked failed, while paused/cancelled/completed stay protected.
+            if (isRetryableSubtaskFailure(ev)) {
+              return {
+                ...t,
+                ...retryParentState(t, ev.timestamp),
+                subtasks,
+                subtask_count: subtasks.length,
+              };
+            }
             const taskFailed = ev.data.recoverable === "false" || ev.data.recoverable === false;
-            return { ...t, status: taskFailed ? terminalEventStatus(ev.type, t.status) : t.status, subtasks, subtask_count: subtasks.length, updated_at: ev.timestamp };
+            if (!taskFailed) {
+              return { ...t, subtasks, subtask_count: subtasks.length, updated_at: ev.timestamp };
+            }
+            const nextStatus = applyTaskLifecycleStatus(t, "task_failed", ev.timestamp);
+            return {
+              ...t,
+              ...(nextStatus ?? {}),
+              subtasks,
+              subtask_count: subtasks.length,
+            };
           });
           const status_counts = recountStatus(tasks);
           return { ...prev, tasks, status_counts, pending_task_count: status_counts.pending ?? status_counts.submitted ?? 0 };
         });
         break;
       }
+      case "subtask_retry":
       case "subtask_retrying": {
         setTasks((prev) => {
           const tasks = prev.tasks.map((t) => {
@@ -319,9 +337,25 @@ export function useDashboard() {
         });
         break;
       }
+      case "subtask_retried": {
+        setTasks((prev) => {
+          const tasks = prev.tasks.map((t) => {
+            if (t.id !== tid) return t;
+            const subtasks = resetSubtaskForAuthoritativeRetry(t.subtasks ?? [], ev).map((s) => ({ ...s }));
+            return {
+              ...clearTaskRetryReopenedMarker({ ...t, ...retryParentState(t, ev.timestamp) }),
+              subtasks,
+              subtask_count: subtasks.length,
+            };
+          });
+          const status_counts = recountStatus(tasks);
+          return { ...prev, tasks, status_counts, pending_task_count: status_counts.pending ?? status_counts.submitted ?? 0 };
+        });
+        break;
+      }
       case "subtask_progress": {
-        // Progress events must NOT change subtask status — only refresh
-        // phase/percent/step_* fields on the existing (in_progress) subtask.
+        // Progress refreshes phase/percent/step_* fields. A retrying node
+        // proves it is running again; terminal nodes stay untouched.
         setTasks((prev) => ({
           ...prev,
           tasks: prev.tasks.map((t) => {
@@ -344,12 +378,22 @@ export function useDashboard() {
         const idx = merged.findIndex((m) => m.id === t.id);
         if (idx >= 0) {
           const existing = merged[idx]!;
-          // Deep-merge subtasks: for each subtask, keep the version with more advanced status
+          // Deep-merge subtasks. Status rank is terminal-biased; explicit
+          // retry attempts (higher dispatch attempt / fresh reopened task)
+          // are allowed to reset Failed -> Pending.
           let subtasks = t.subtasks;
           if (existing.subtasks && t.subtasks) {
             subtasks = t.subtasks.map((gs) => {
               const es = existing.subtasks!.find((s) => s.id === gs.id);
-              if (es) return subtaskStatusRank(es.status) >= subtaskStatusRank(gs.status) ? es : gs;
+              if (es) {
+                if (!shouldPreferIncomingSubtask(existing, es, gs)) return es;
+                const next: AttemptAwareSubtask = { ...gs };
+                const knownAttempt = getSubtaskAttempt(es);
+                if (knownAttempt !== undefined && getSubtaskAttempt(gs) === undefined) {
+                  next.dispatch_attempt = knownAttempt;
+                }
+                return next;
+              }
               return gs;
             });
             // Keep subtasks from existing that aren't in gRPC response
@@ -360,7 +404,19 @@ export function useDashboard() {
             // gRPC response has no subtasks -- keep existing
             subtasks = existing.subtasks;
           }
-          merged[idx] = { ...existing, ...t, ...snapshotParentState(existing, t), subtasks };
+          let nextTask: TaskSummary = {
+            ...existing,
+            ...t,
+            ...snapshotParentState(existing, t),
+            subtasks,
+          };
+          // The marker is only needed until a full snapshot with subtasks
+          // reconciles Failed -> Pending; empty-subtask periodic snapshots
+          // must not consume it.
+          if (t.subtasks && t.subtasks.length > 0) {
+            nextTask = clearTaskRetryReopenedMarker(nextTask);
+          }
+          merged[idx] = nextTask;
         } else {
           merged.push(t);
         }
@@ -438,12 +494,21 @@ export function useDashboard() {
   }, []);
 
   /** #13: Optimistic status update -- immediately update task status before
-   *  SSE/gRPC event confirms it. The real event will correct it if wrong. */
-  const optimisticStatusUpdate = useCallback((taskId: string, newStatus: string) => {
+   *  SSE/gRPC event confirms it. Returns the exact mutation stamp so rollback
+   *  can verify it is still undoing its own optimistic write. */
+  const optimisticStatusUpdate = useCallback((taskId: string, newStatus: string): OptimisticStatusMutation => {
+    const mutation: OptimisticStatusMutation = {
+      status: newStatus,
+      updated_at: new Date().toISOString(),
+    };
     setTasks((prev) => {
+      let changed = false;
       const tasks = prev.tasks.map((t) =>
-        t.id === taskId ? { ...t, status: newStatus, updated_at: new Date().toISOString() } : t
+        t.id === taskId
+          ? (() => { changed = true; return { ...t, status: newStatus, updated_at: mutation.updated_at }; })()
+          : t
       );
+      if (!changed) return prev;
       const status_counts = recountStatus(tasks);
       return {
         ...prev,
@@ -452,6 +517,55 @@ export function useDashboard() {
         pending_task_count: status_counts.pending ?? status_counts.submitted ?? 0,
       };
     });
+    return mutation;
+  }, []);
+
+  /** Undo an optimistic update only while the task still carries this exact
+   *  status + timestamp. Any intervening event/snapshot/action wins. */
+  const rollbackOptimisticStatusUpdate = useCallback((
+    taskId: string,
+    mutation: OptimisticStatusMutation | null | undefined,
+    previous: TaskStatusSnapshot,
+  ) => {
+    setTasks((prev) => {
+      const tasks = rollbackOptimisticTaskStatuses(prev.tasks, taskId, mutation, previous);
+      if (!tasks) return prev;
+      const status_counts = recountStatus(tasks);
+      return {
+        ...prev,
+        tasks,
+        status_counts,
+        pending_task_count: status_counts.pending ?? status_counts.submitted ?? 0,
+      };
+    });
+  }, []);
+
+  /** Drop all operator-visible data when a session ends or changes. */
+  const reset = useCallback(() => {
+    setHealth({ available: false, status: "unavailable", components: [] });
+    setWorkers({ available: false, workers: [], total: 0, available_count: 0 });
+    setTasks({
+      available: false,
+      tasks: [],
+      total: 0,
+      status_counts: {},
+      pending_task_count: 0,
+    });
+    setScheduler({
+      available: false,
+      is_running: false,
+      night_window: null,
+      jobs: [],
+      execution_history: [],
+    });
+    setEventLog([]);
+    setInteractionLog({});
+    setNeedsSync(false);
+    setFetchErrors({});
+    setMetrics(null);
+    setActiveAlerts([]);
+    setResolvedAlertTypes([]);
+    dedupRef.current.clear();
   }, []);
 
   return {
@@ -473,20 +587,9 @@ export function useDashboard() {
     fetchInitial,
     optimisticAddTask,
     optimisticStatusUpdate,
+    rollbackOptimisticStatusUpdate,
+    reset,
   };
-}
-
-/** Rank subtask status for comparison -- higher = more advanced. */
-function subtaskStatusRank(status: string): number {
-  switch (status) {
-    case "completed": return 5;
-    case "failed": return 5;
-    case "in_progress": return 4;
-    case "retrying": return 3;
-    case "assigned": return 2;
-    case "pending": return 1;
-    default: return 0;
-  }
 }
 
 /** Recompute status_counts from a task list.
@@ -503,104 +606,4 @@ function totalFromStatusCounts(counts: Record<string, number>): number {
   let total = 0;
   for (const v of Object.values(counts)) total += v;
   return total;
-}
-
-/** Merge a subtask event into existing subtask list, upserting by subtask_id. */
-function mergeSubtaskEvent(subtasks: SubtaskSummary[], ev: TaskEvent): SubtaskSummary[] {
-  const sid = ev.subtask_id;
-  if (!sid) return subtasks;
-
-  const statusMap: Record<string, string> = {
-    subtask_assigned: "assigned",
-    subtask_started: "in_progress",
-    subtask_completed: "completed",
-    subtask_failed: "failed",
-    subtask_retrying: "retrying",
-  };
-  const newStatus = statusMap[ev.type];
-  if (!newStatus) return subtasks;
-
-  const existing = subtasks.find((s) => s.id === sid);
-  if (existing && ignoresLateStart(existing.status, ev.type)) return subtasks;
-  // ponytail: carry assigned_worker from event data (set by subtask_assigned/subtask_started)
-  const evWorker = ev.data.assigned_worker ? String(ev.data.assigned_worker) : undefined;
-  // Carry result from completed events: prefer full result text, fallback to summary
-  const evResult = ev.data.result ? String(ev.data.result) : ev.data.summary ? String(ev.data.summary) : undefined;
-  // Carry modified_files from completed events
-  const evModifiedFiles = Array.isArray(ev.data.modified_files)
-    ? (ev.data.modified_files as Array<Record<string, unknown>>).map((f) => ({
-        path: String(f.path ?? f.file_path ?? ""),
-        type: String(f.type ?? f.change_type ?? "modify"),
-      }))
-    : undefined;
-  // Carry retry_count from retrying events
-  const evRetryCount = ev.data.retry_count != null ? Number(ev.data.retry_count) : undefined;
-  // Carry error from failed events
-  const evError = ev.data.error ? String(ev.data.error) : undefined;
-
-  if (existing) {
-    return subtasks.map((s) =>
-      s.id === sid ? {
-        ...s,
-        status: newStatus,
-        assigned_worker: evWorker ?? s.assigned_worker,
-        result: evResult ?? s.result,
-        modified_files: evModifiedFiles ?? s.modified_files,
-        retry_count: evRetryCount ?? s.retry_count,
-        error: evError ?? s.error,
-      } : s,
-    );
-  }
-  return [
-    ...subtasks,
-    {
-      id: sid,
-      description: String(ev.data.description ?? ""),
-      status: newStatus,
-      depends_on: (ev.data.depends_on as string[]) ?? [],
-      assigned_worker: evWorker,
-      result: evResult,
-      modified_files: evModifiedFiles,
-      retry_count: evRetryCount,
-      error: evError,
-    },
-  ];
-}
-
-/** Merge a subtask_progress event into existing subtask list, upserting by subtask_id.
- *  Unlike mergeSubtaskEvent, this does NOT change subtask status — it only
- *  refreshes the real-time phase/percent/step_* fields. If the subtask is
- *  unknown, it is ignored (progress only makes sense for an existing subtask). */
-function mergeProgressEvent(subtasks: SubtaskSummary[], ev: TaskEvent): SubtaskSummary[] {
-  const sid = ev.subtask_id;
-  if (!sid) return subtasks;
-
-  const phase = ev.data.phase != null ? String(ev.data.phase) : undefined;
-  const percent = ev.data.percent != null ? Number(ev.data.percent) : undefined;
-  const step_agent = ev.data.step_agent != null ? String(ev.data.step_agent) : undefined;
-  const step_status = ev.data.step_status != null ? String(ev.data.step_status) : undefined;
-  const step_index = ev.data.step_index != null ? Number(ev.data.step_index) : undefined;
-  const step_total = ev.data.step_total != null ? Number(ev.data.step_total) : undefined;
-  const step_summary = ev.data.step_summary != null ? String(ev.data.step_summary) : undefined;
-  const parallel_group = ev.data.parallel_group != null ? String(ev.data.parallel_group) : undefined;
-  const parallel_step_count =
-    ev.data.parallel_step_count != null ? Number(ev.data.parallel_step_count) : undefined;
-
-  const existing = subtasks.find((s) => s.id === sid);
-  if (!existing) return subtasks; // progress for an unknown subtask — ignore
-
-  return subtasks.map((s) =>
-    s.id === sid ? {
-      ...s,
-      phase: phase ?? s.phase,
-      percent: percent ?? s.percent,
-      step_agent: step_agent ?? s.step_agent,
-      step_status: step_status ?? s.step_status,
-      step_index: step_index ?? s.step_index,
-      step_total: step_total ?? s.step_total,
-      step_summary: step_summary ?? s.step_summary,
-      parallel_group: parallel_group ?? s.parallel_group,
-      parallel_step_count: parallel_step_count ?? s.parallel_step_count,
-    } : s,
-  );
 }

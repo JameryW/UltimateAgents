@@ -408,6 +408,9 @@ impl From<SearchMemoryRequest> for MemorySearchRequest {
             "project" => MemorySearchScope::Project {
                 project_id: req.project_id,
             },
+            "task" => MemorySearchScope::Task {
+                task_id: req.task_id,
+            },
             "global" => MemorySearchScope::Global,
             _ => MemorySearchScope::All,
         };
@@ -1676,6 +1679,24 @@ mod tests {
                 key: "decisions".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn search_memory_request_preserves_task_scope() {
+        let proto = SearchMemoryRequest {
+            query: "decision".to_string(),
+            scope_type: "task".to_string(),
+            project_id: "ignored-for-task".to_string(),
+            max_results: 8,
+            min_score: 0.0,
+            task_id: "task-7".to_string(),
+        };
+        let request: uc_types::MemorySearchRequest = proto.into();
+        assert!(matches!(
+            request.scope,
+            MemorySearchScope::Task { ref task_id } if task_id == "task-7"
+        ));
+        assert_eq!(request.max_results, 8);
     }
 
     #[test]

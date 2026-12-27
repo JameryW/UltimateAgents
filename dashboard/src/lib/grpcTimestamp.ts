@@ -6,7 +6,15 @@ export function taskTimestampToISO(seconds: bigint): string {
 
 /** Event producers use ISO strings or numeric epoch seconds/milliseconds/microseconds/nanoseconds. */
 export function eventTimestampToISO(value: string | number | bigint): string {
-  if (typeof value === "string" && !/^\d+(\.\d+)?$/.test(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return "";
+    if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+      const parsed = Date.parse(trimmed);
+      return Number.isFinite(parsed) ? new Date(parsed).toISOString() : trimmed;
+    }
+    value = trimmed;
+  }
   const epoch = Number(value);
   if (!Number.isFinite(epoch)) {
     return typeof value === "string" ? value : new Date(0).toISOString();

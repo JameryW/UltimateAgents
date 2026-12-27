@@ -1,6 +1,17 @@
-import { useEffect, useState } from "react";
-import { APPROVAL_PAGE_LIMIT, fetchApprovals } from "@/lib/approvalApi";
-import { ATTENTION_PAGE_LIMIT, fetchAttention } from "@/lib/attentionApi";
+import { useEffect, useRef, useState } from "react";
+import {
+  APPROVAL_MAX_LIMIT,
+  approvalPageIsFull,
+  fetchApprovals,
+} from "@/lib/approvalApi";
+import {
+  ATTENTION_MAX_LIMIT,
+  beginGuardedRead,
+  createReadGuard,
+  fetchAttention,
+  guardedReadIsCurrent,
+  type ReadGuard,
+} from "@/lib/attentionApi";
 import {
   countAttention,
   countPendingApprovals,
@@ -32,20 +43,33 @@ export function useGovernanceCounts(
 ): GovernanceCounts | null {
   const { connected = true, intervalMs = DEFAULT_COUNT_INTERVAL_MS } = options;
   const [counts, setCounts] = useState<GovernanceCounts | null>(null);
+  const guardRef = useRef<ReadGuard>(createReadGuard());
 
   useEffect(() => {
     // No synchronous setState here: while disconnected the derived return value
     // below is already `null`, so the effect can simply not run.
     if (!shouldPollCounts(connected)) return;
     let cancelled = false;
+    const guard = guardRef.current;
 
     const poll = async (): Promise<void> => {
+      const ticket = beginGuardedRead(guard);
       const [attention, approvals] = await Promise.all([
-        fetchAttention(ATTENTION_PAGE_LIMIT),
-        fetchApprovals("pending", APPROVAL_PAGE_LIMIT),
+        fetchAttention(ATTENTION_MAX_LIMIT),
+        fetchApprovals("pending", APPROVAL_MAX_LIMIT),
       ]);
-      if (cancelled) return;
+      if (cancelled || !guardedReadIsCurrent(guard, ticket)) return;
       if (!attention.ok || !approvals.ok) {
+        setCounts(null);
+        return;
+      }
+      // A full page carries no proof it is the whole queue. The footer is an
+      // at-a-glance "what needs me" signal, so an unknown count is shown as
+      // nothing rather than as a confident lower bound.
+      if (
+        attention.data.possiblyTruncated ||
+        approvalPageIsFull(approvals.data.length, APPROVAL_MAX_LIMIT)
+      ) {
         setCounts(null);
         return;
       }
@@ -63,10 +87,15 @@ export function useGovernanceCounts(
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      // Drop this connection's snapshot. The render return below is already
+      // gated by `connected`; clearing on cleanup also guarantees a later
+      // reconnect cannot briefly show counts from before the disconnect while
+      // the fresh poll is still in flight.
+      setCounts(null);
     };
   }, [connected, intervalMs]);
 
-  // Derived, not stored: a stale count from before a disconnect must not leak
-  // back into the footer when the shell comes back up mid-poll.
+  // Gate on the current connection as well as the cleanup clear above, so a
+  // disconnect render never exposes the previous snapshot.
   return shouldPollCounts(connected) ? counts : null;
 }

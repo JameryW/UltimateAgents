@@ -880,9 +880,9 @@ async fn dispatch_result(
             to_value(&outcome)
         }
         "approval.list" => {
-            let approvals =
-                approval_service::list_approvals(governance, decode(op, payload)?).await?;
-            Ok(serde_json::json!({ "approvals": to_value(&approvals)? }))
+            let outcome =
+                approval_service::list_approvals_page(governance, decode(op, payload)?).await?;
+            to_value(&outcome)
         }
         "approval.decide" => {
             let approval =
@@ -1153,6 +1153,7 @@ bridge_request!(ListApprovalsRequest {
     state: Option<String>,
     limit: u32,
     offset: u32,
+    cursor: String,
 });
 
 bridge_request!(DecideApprovalRequest {

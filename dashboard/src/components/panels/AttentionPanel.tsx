@@ -1,18 +1,25 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn, shortId, truncate } from "@/lib/utils";
 import {
+  ATTENTION_PAGE_LIMIT,
+  attentionBadgeLabel,
+  beginGuardedRead,
+  createReadGuard,
   fetchAttention,
   formatAge,
   formatCapacity,
+  guardedReadIsCurrent,
+  invalidateGuardedReads,
   isOffline,
   resolveAttention,
   worklistOrder,
   type AttentionItem,
   type AttentionKind,
   type Capacity,
+  type ReadGuard,
 } from "@/lib/attentionApi";
 
 /** How often the worklist is re-read while the panel is mounted. */
@@ -202,12 +209,14 @@ function AttentionItemRow({
 export interface AttentionWorklistProps {
   items: readonly AttentionItem[];
   capacity: Capacity | null;
-  /** `loading` until the first answer; `offline` for a dead governance bridge. */
-  state: "loading" | "ready" | "offline";
+  /** `loading` until the first answer; `offline` for a dead governance bridge; `failed` for a read error. */
+  state: "loading" | "ready" | "offline" | "failed";
   /** Non-availability failure (a 4xx/5xx the operator can read once). */
   failure?: string | null;
   /** Last successful action, announced politely. */
   notice?: string | null;
+  /** True when the server returned a full page and older items may exist. */
+  truncated?: boolean;
   onResolve?: (item: AttentionItem, reason: string) => Promise<string | null>;
 }
 
@@ -222,6 +231,7 @@ export function AttentionWorklist({
   state,
   failure,
   notice,
+  truncated = false,
   onResolve,
 }: AttentionWorklistProps) {
   const sections = useMemo(() => {
@@ -254,6 +264,14 @@ export function AttentionWorklist({
     );
   }
 
+  if (state === "failed") {
+    return (
+      <p className="text-xs text-[var(--terminal-red)]" role="alert">
+        Worklist read failed: {failure ?? "unknown error"}.
+      </p>
+    );
+  }
+
   return (
     <>
       {capacity && <CapacityStrip capacity={capacity} />}
@@ -267,12 +285,23 @@ export function AttentionWorklist({
           {notice}
         </p>
       )}
+      {truncated && items.length > 0 && (
+        <p
+          className="text-xs text-[var(--text-secondary)] mb-2"
+          data-testid="attention-truncated"
+          role="status"
+        >
+          Showing the first {items.length} items; more may be waiting.
+        </p>
+      )}
       {items.length === 0 ? (
+        failure ? null : (
         <EmptyState
           icon="inbox"
           title="Worklist clear"
           description="No case is waiting on a decision or an event."
         />
+        )
       ) : (
         sections.map((section) => (
           <section key={section.kind} className="mb-3 last:mb-0" data-testid="attention-section">
@@ -318,20 +347,25 @@ export interface AttentionPanelProps {
 export function AttentionPanel({ embedded = false, className }: AttentionPanelProps) {
   const [items, setItems] = useState<AttentionItem[]>([]);
   const [capacity, setCapacity] = useState<Capacity | null>(null);
-  const [state, setState] = useState<"loading" | "ready" | "offline">("loading");
+  const [state, setState] = useState<"loading" | "ready" | "offline" | "failed">("loading");
   const [failure, setFailure] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [possiblyTruncated, setPossiblyTruncated] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
+  const guardRef = useRef<ReadGuard>(createReadGuard());
 
   useEffect(() => {
     let cancelled = false;
+    const guard = guardRef.current;
 
     const load = async () => {
+      const ticket = beginGuardedRead(guard);
       const result = await fetchAttention();
-      if (cancelled) return;
+      if (cancelled || !guardedReadIsCurrent(guard, ticket)) return;
       if (result.ok) {
         setItems(result.data.items);
         setCapacity(result.data.capacity);
+        setPossiblyTruncated(result.data.possiblyTruncated);
         setState("ready");
         setFailure(null);
         return;
@@ -339,10 +373,11 @@ export function AttentionPanel({ embedded = false, className }: AttentionPanelPr
       // Only the documented "bridge down" answers are quiet; anything else is
       // reported once, in place, instead of being swallowed.
       const offline = isOffline(result);
-      setState(offline ? "offline" : "ready");
+      setState(offline ? "offline" : "failed");
       setFailure(offline ? null : `${result.error} (HTTP ${result.status})`);
       setItems([]);
       setCapacity(null);
+      setPossiblyTruncated(false);
     };
 
     void load();
@@ -359,11 +394,16 @@ export function AttentionPanel({ embedded = false, className }: AttentionPanelPr
         resolution_kind: "human_decision",
         detail: reason,
       });
+      // Any read that began before this decision settled is now stale: it
+      // could resurrect the item that was just resolved.
+      invalidateGuardedReads(guardRef.current);
       if (!result.ok) {
         if (isOffline(result)) {
           setState("offline");
           setItems([]);
           setCapacity(null);
+          setPossiblyTruncated(false);
+          setFailure(null);
           return "Governance plane offline — the decision was not recorded.";
         }
         return `Could not record the decision: ${result.error} (HTTP ${result.status}).`;
@@ -379,6 +419,11 @@ export function AttentionPanel({ embedded = false, className }: AttentionPanelPr
     () => items.filter((item) => item.kind === "needs_human").length,
     [items],
   );
+  // The attention endpoint returns no total. A full page of the requested size
+  // is only a lower bound, so the header says "N+" (and never "clear").
+  const truncated =
+    state === "ready" && (possiblyTruncated || items.length >= ATTENTION_PAGE_LIMIT);
+  const badgeText = attentionBadgeLabel(items.length, needsHuman, truncated);
 
   const content = (
     <AttentionWorklist
@@ -387,6 +432,7 @@ export function AttentionPanel({ embedded = false, className }: AttentionPanelPr
       state={state}
       failure={failure}
       notice={notice}
+      truncated={truncated}
       onResolve={handleResolve}
     />
   );
@@ -396,7 +442,7 @@ export function AttentionPanel({ embedded = false, className }: AttentionPanelPr
       <CardTitle>Attention</CardTitle>
       <div className="flex items-center gap-2">
         {state === "offline" && <Badge variant="unavailable">Offline</Badge>}
-        <Badge>{needsHuman > 0 ? `${needsHuman} need you` : items.length}</Badge>
+        <Badge>{badgeText}</Badge>
         <button
           type="button"
           onClick={() => setRefreshToken((token) => token + 1)}

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { createServer } from "./vite-test-server.mjs";
 
 const dashboardRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -19,7 +19,7 @@ const dashboardRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
  *    be a human asking themselves for permission, which the gateway refuses.
  */
 test("the approval panel renders a request form constrained to agent/service", async () => {
-  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   try {
     const { ApprovalPanel } = await vite.ssrLoadModule(
       "/src/components/panels/ApprovalPanel.tsx",

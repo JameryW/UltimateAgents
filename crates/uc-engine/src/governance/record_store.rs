@@ -116,6 +116,24 @@ pub trait RecordStore: Send + Sync {
     /// List a namespace in key order, bounded by `limit`.
     async fn list(&self, namespace: &str, limit: usize) -> Result<Vec<Record>, RecordError>;
 
+    /// Every record in a namespace, key order. Unbounded by design: callers
+    /// that need a complete view must not silently lose records past a page.
+    async fn list_all(&self, namespace: &str) -> Result<Vec<Record>, RecordError>;
+
+    /// Records whose top-level JSON string field `field` equals `value`.
+    /// Filtering happens in storage so a bounded scan cannot hide a matching
+    /// document behind unrelated keys.
+    async fn list_eq(
+        &self,
+        namespace: &str,
+        field: &str,
+        value: &str,
+    ) -> Result<Vec<Record>, RecordError>;
+
+    /// Records where `field` is absent or JSON null (for example an unresolved
+    /// attention item whose `resolved_at` is omitted).
+    async fn list_missing(&self, namespace: &str, field: &str) -> Result<Vec<Record>, RecordError>;
+
     async fn delete(&self, namespace: &str, key: &str) -> Result<bool, RecordError>;
 }
 
@@ -151,6 +169,24 @@ impl InMemoryRecordStore {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    fn filtered(
+        &self,
+        namespace: &str,
+        include: impl Fn(&Record) -> bool,
+    ) -> Result<Vec<Record>, RecordError> {
+        let guard = self
+            .inner
+            .read()
+            .map_err(|_| RecordError::Backend("record store lock poisoned".to_string()))?;
+        let mut records: Vec<Record> = guard
+            .values()
+            .filter(|record| record.namespace == namespace && include(record))
+            .cloned()
+            .collect();
+        records.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(records)
     }
 }
 
@@ -211,18 +247,33 @@ impl RecordStore for InMemoryRecordStore {
     }
 
     async fn list(&self, namespace: &str, limit: usize) -> Result<Vec<Record>, RecordError> {
-        let guard = self
-            .inner
-            .read()
-            .map_err(|_| RecordError::Backend("record store lock poisoned".to_string()))?;
-        let mut records: Vec<Record> = guard
-            .values()
-            .filter(|record| record.namespace == namespace)
-            .cloned()
-            .collect();
-        records.sort_by(|a, b| a.key.cmp(&b.key));
+        let mut records = self.filtered(namespace, |_| true)?;
         records.truncate(limit);
         Ok(records)
+    }
+
+    async fn list_all(&self, namespace: &str) -> Result<Vec<Record>, RecordError> {
+        self.filtered(namespace, |_| true)
+    }
+
+    async fn list_eq(
+        &self,
+        namespace: &str,
+        field: &str,
+        value: &str,
+    ) -> Result<Vec<Record>, RecordError> {
+        self.filtered(namespace, |record| {
+            record.value.get(field).and_then(serde_json::Value::as_str) == Some(value)
+        })
+    }
+
+    async fn list_missing(&self, namespace: &str, field: &str) -> Result<Vec<Record>, RecordError> {
+        self.filtered(namespace, |record| {
+            matches!(
+                record.value.get(field),
+                None | Some(serde_json::Value::Null)
+            )
+        })
     }
 
     async fn delete(&self, namespace: &str, key: &str) -> Result<bool, RecordError> {
@@ -399,6 +450,104 @@ impl RecordStore for PostgresRecordStore {
             .collect())
     }
 
+    async fn list_all(&self, namespace: &str) -> Result<Vec<Record>, RecordError> {
+        self.ensure_schema().await?;
+        let rows = sqlx::query_as::<
+            _,
+            (
+                String,
+                i64,
+                sqlx::types::Json<serde_json::Value>,
+                DateTime<Utc>,
+            ),
+        >(
+            "SELECT key, version, payload, updated_at FROM governance_records \
+             WHERE namespace = $1 ORDER BY key ASC",
+        )
+        .bind(namespace)
+        .fetch_all(self.pool.as_ref())
+        .await
+        .map_err(|error| RecordError::Backend(format!("postgres list_all: {error}")))?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, version, payload, updated_at)| Record {
+                namespace: namespace.to_string(),
+                key,
+                version: version as u64,
+                value: payload.0,
+                updated_at,
+            })
+            .collect())
+    }
+
+    async fn list_eq(
+        &self,
+        namespace: &str,
+        field: &str,
+        value: &str,
+    ) -> Result<Vec<Record>, RecordError> {
+        self.ensure_schema().await?;
+        let rows = sqlx::query_as::<
+            _,
+            (
+                String,
+                i64,
+                sqlx::types::Json<serde_json::Value>,
+                DateTime<Utc>,
+            ),
+        >(
+            "SELECT key, version, payload, updated_at FROM governance_records \
+             WHERE namespace = $1 AND payload ->> $2 = $3 ORDER BY key ASC",
+        )
+        .bind(namespace)
+        .bind(field)
+        .bind(value)
+        .fetch_all(self.pool.as_ref())
+        .await
+        .map_err(|error| RecordError::Backend(format!("postgres list_eq: {error}")))?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, version, payload, updated_at)| Record {
+                namespace: namespace.to_string(),
+                key,
+                version: version as u64,
+                value: payload.0,
+                updated_at,
+            })
+            .collect())
+    }
+
+    async fn list_missing(&self, namespace: &str, field: &str) -> Result<Vec<Record>, RecordError> {
+        self.ensure_schema().await?;
+        let rows = sqlx::query_as::<
+            _,
+            (
+                String,
+                i64,
+                sqlx::types::Json<serde_json::Value>,
+                DateTime<Utc>,
+            ),
+        >(
+            "SELECT key, version, payload, updated_at FROM governance_records \
+             WHERE namespace = $1 AND payload ->> $2 IS NULL ORDER BY key ASC",
+        )
+        .bind(namespace)
+        .bind(field)
+        .fetch_all(self.pool.as_ref())
+        .await
+        .map_err(|error| RecordError::Backend(format!("postgres list_missing: {error}")))?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, version, payload, updated_at)| Record {
+                namespace: namespace.to_string(),
+                key,
+                version: version as u64,
+                value: payload.0,
+                updated_at,
+            })
+            .collect())
+    }
+
     async fn delete(&self, namespace: &str, key: &str) -> Result<bool, RecordError> {
         self.ensure_schema().await?;
         let result =
@@ -479,7 +628,29 @@ impl NamespacedStore {
         &self,
         limit: usize,
     ) -> Result<Vec<(T, u64)>, RecordError> {
-        let records = self.store.list(self.namespace, limit).await?;
+        Self::decode(self.store.list(self.namespace, limit).await?)
+    }
+
+    pub async fn list_all<T: DeserializeOwned>(&self) -> Result<Vec<(T, u64)>, RecordError> {
+        Self::decode(self.store.list_all(self.namespace).await?)
+    }
+
+    pub async fn list_eq<T: DeserializeOwned>(
+        &self,
+        field: &str,
+        value: &str,
+    ) -> Result<Vec<(T, u64)>, RecordError> {
+        Self::decode(self.store.list_eq(self.namespace, field, value).await?)
+    }
+
+    pub async fn list_missing<T: DeserializeOwned>(
+        &self,
+        field: &str,
+    ) -> Result<Vec<(T, u64)>, RecordError> {
+        Self::decode(self.store.list_missing(self.namespace, field).await?)
+    }
+
+    fn decode<T: DeserializeOwned>(records: Vec<Record>) -> Result<Vec<(T, u64)>, RecordError> {
         let mut decoded = Vec::with_capacity(records.len());
         for record in records {
             let value =

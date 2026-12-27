@@ -1,4 +1,5 @@
 import type { DashboardEvent } from "@/types/dashboard";
+import { eventTimestampToISO } from "./grpcTimestamp.ts";
 
 const EVENTS_ENDPOINT = "/dashboard/api/events?limit=500";
 
@@ -24,14 +25,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function normaliseRestDashboardEvent(value: unknown): DashboardEvent | null {
   if (!isRecord(value)) return null;
   const type = typeof value.type === "string" ? value.type.trim() : "";
-  const timestamp = typeof value.timestamp === "string" ? value.timestamp.trim() : "";
-  if (!type || !timestamp) return null;
+  const rawTimestamp = value.timestamp;
+  if (typeof rawTimestamp !== "string" && typeof rawTimestamp !== "number") return null;
+  if (typeof rawTimestamp === "number" && !Number.isFinite(rawTimestamp)) return null;
+  const timestamp = eventTimestampToISO(rawTimestamp);
+  if (!type || !timestamp || !Number.isFinite(Date.parse(timestamp))) return null;
   const rawDetails = isRecord(value.details)
     ? value.details
     : isRecord(value.data)
       ? value.data
       : {};
-  return { timestamp, type, details: rawDetails };
+  const details: Record<string, unknown> = { ...rawDetails };
+  // Durable NATS history keeps task_id/subtask_id at the top level while
+  // inline dashboard events put them in `data`/`details`. Normalize both
+  // without losing the identifiers the event log/tests filter on.
+  if (typeof value.task_id === "string" && value.task_id) details.task_id = value.task_id;
+  if (typeof value.subtask_id === "string" && value.subtask_id) {
+    details.subtask_id = value.subtask_id;
+  }
+  return { timestamp, type, details };
 }
 
 export async function fetchDashboardEvents(

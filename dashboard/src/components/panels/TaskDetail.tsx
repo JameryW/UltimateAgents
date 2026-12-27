@@ -29,16 +29,30 @@ function MiniBar({ value }: { value: number }) {
   );
 }
 
-function OutputFiles({ events, onNavigateFile, repoId }: { events: TaskEvent[]; onNavigateFile?: (nav: FileBrowserNavigateEvent) => void; repoId?: string }) {
-  const files: { path: string; type: string; subtask: string }[] = [];
+type OutputFileChange = { path: string; type: string; subtask: string };
+
+/** Accept both raw worker (`path`/`type`) and Gateway (`file_path`/`change_type`) aliases. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure event projection is unit-tested
+export function collectOutputFiles(events: TaskEvent[]): OutputFileChange[] {
+  const files: OutputFileChange[] = [];
   for (const ev of events) {
     if (ev.type === "subtask_completed" && ev.data.modified_files) {
-      const mf = ev.data.modified_files as Array<{ path: string; type: string }>;
+      const mf = ev.data.modified_files as Array<Record<string, unknown>>;
       for (const f of mf) {
-        files.push({ path: f.path, type: f.type, subtask: ev.subtask_id ?? "" });
+        if (!f || typeof f !== "object") continue;
+        const path = f.path ?? f.file_path;
+        if (typeof path !== "string" || !path) continue;
+        const change = f.type ?? f.change_type;
+        const type = typeof change === "string" && change ? change : "modified";
+        files.push({ path, type, subtask: ev.subtask_id ?? "" });
       }
     }
   }
+  return files;
+}
+
+function OutputFiles({ events, onNavigateFile, repoId }: { events: TaskEvent[]; onNavigateFile?: (nav: FileBrowserNavigateEvent) => void; repoId?: string }) {
+  const files = collectOutputFiles(events);
   if (files.length === 0) return null;
 
   return (

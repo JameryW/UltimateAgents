@@ -4,6 +4,8 @@ import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { EmptyState } from "@/components/ui/empty-state";
 
+/* eslint-disable react-refresh/only-export-components -- exported pure helper is unit-tested */
+
 interface MetricsTrendChartProps {
   trend: MetricsSample[];
   stale?: boolean;
@@ -14,17 +16,30 @@ interface TrendLine {
   key: keyof MetricsSample;
   label: string;
   color: string;
-  /** Transform raw value for display (e.g. ms→s). */
-  transform?: (v: number) => number;
   /** Format for tooltip. */
   format: (v: number) => string;
 }
 
+/** Convert one raw snapshot sample into the unit shown by the shared axis. */
+export function metricTrendValue(key: keyof MetricsSample, value: number): number {
+  switch (key) {
+    case "avg_duration_ms":
+      return value / 1000;
+    case "error_rate":
+      return value * 100;
+    case "cluster_utilization":
+      // Backend already stores this trend field as a 0–100 percentage.
+      return value;
+    default:
+      return value;
+  }
+}
+
 const LINES: TrendLine[] = [
   { key: "events_per_minute", label: "Events/min", color: "#22c55e", format: (v) => v.toFixed(1) },
-  { key: "avg_duration_ms", label: "Avg Duration", color: "#3b82f6", transform: (v) => v / 1000, format: (v) => v < 1 ? `${Math.round(v * 1000)}ms` : `${v.toFixed(1)}s` },
-  { key: "error_rate", label: "Error Rate", color: "#ef4444", transform: (v) => v * 100, format: (v) => `${v.toFixed(1)}%` },
-  { key: "cluster_utilization", label: "Cluster Util", color: "#f59e0b", transform: (v) => v * 100, format: (v) => `${v.toFixed(0)}%` },
+  { key: "avg_duration_ms", label: "Avg Duration", color: "#3b82f6", format: (v) => v < 1 ? `${Math.round(v * 1000)}ms` : `${v.toFixed(1)}s` },
+  { key: "error_rate", label: "Error Rate", color: "#ef4444", format: (v) => `${v.toFixed(1)}%` },
+  { key: "cluster_utilization", label: "Cluster Util", color: "#f59e0b", format: (v) => `${v.toFixed(0)}%` },
 ];
 
 const CHART_H = 180;
@@ -54,7 +69,7 @@ export const MetricsTrendChart = memo(function MetricsTrendChart({ trend, stale 
     return activeLines.map((line) => {
       const values = trend.map((s) => {
         const raw = s[line.key] as number;
-        return line.transform ? line.transform(raw) : raw;
+        return metricTrendValue(line.key, raw);
       });
       const max = Math.max(...values, 0);
       return { line, values, max };
@@ -171,7 +186,7 @@ export const MetricsTrendChart = memo(function MetricsTrendChart({ trend, stale 
               const raw = trend[hoveredIdx]![line.key] as number;
               return (
                 <p key={line.key} style={{ color: line.color }}>
-                  {line.label}: {line.format(raw)}
+                  {line.label}: {line.format(metricTrendValue(line.key, raw))}
                 </p>
               );
             })}

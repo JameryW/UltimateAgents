@@ -2220,14 +2220,12 @@ impl TaskStore {
                     // string is CamelCase ("Failed"), so a naive `!= "failed"` check
                     // would always be true and record failed subtasks as successful.
                     let success = !matches!(parsed_status, Some(uc_types::SubtaskStatus::Failed));
-                    let mut combined_errors: Vec<String> = [
-                        boundary_error.as_deref(),
-                        cumulative_error.as_deref(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .map(str::to_string)
-                    .collect();
+                    let mut combined_errors: Vec<String> =
+                        [boundary_error.as_deref(), cumulative_error.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .map(str::to_string)
+                            .collect();
                     if let Some(error) = subtask_update
                         .execution
                         .error
@@ -3802,15 +3800,8 @@ impl<E: EngineApi + Send + Sync + 'static> GrpcServer<E> {
                 // graph plane — never a failed dispatch).
                 let dep_ids: Vec<String> = st.depends_on.iter().map(|d| d.0.clone()).collect();
                 let ctx = compose_context_block(&self.inner.task_store, task_id, &dep_ids).await;
-                let execute = subtask_execute_payload(
-                    task_id,
-                    &st,
-                    &task_request,
-                    &project_id,
-                    "",
-                    &[],
-                    ctx,
-                );
+                let execute =
+                    subtask_execute_payload(task_id, &st, &task_request, &project_id, "", &[], ctx);
                 // T4 #640: Nats-Msg-Id = idempotency_key activates the
                 // stream's duplicate_window — re-sends collapse to one.
                 let dedup = dispatch_dedup_headers(&execute.idempotency_key);
@@ -4740,7 +4731,24 @@ async fn publish_task_control_event(
         subtask_id: subtask_id.map(|s| s.to_string()),
         data,
     };
-    match serde_json::to_vec(&event) {
+    // NatsTaskEvent intentionally has no timestamp field on the domain type
+    // (older producers omit it), so stamp the JSON envelope here. Consumers
+    // that read the payload directly (WatchDashboard) need the real event
+    // time to avoid collapsing repeated same-type events in dedupe.
+    let payload = serde_json::to_value(&event).map(|mut value| {
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "timestamp".to_string(),
+                serde_json::Value::String(chrono::Utc::now().to_rfc3339()),
+            );
+        }
+        value
+    });
+    let serialized = match payload {
+        Ok(value) => serde_json::to_vec(&value),
+        Err(error) => Err(error),
+    };
+    match serialized {
         Ok(bytes) => {
             if let Err(e) = nats_client
                 .publish(NATS_SUBJECT_TASK_EVENT.to_string(), bytes.into())
@@ -5133,7 +5141,7 @@ async fn dispatch_ready_subtasks(
                         let new_retry = store
                             .increment_dispatch_retry(task_id, &st.id.0)
                             .unwrap_or(st.dispatch_retry_count + 1);
-                                if new_retry >= MAX_DISPATCH_RETRIES {
+                        if new_retry >= MAX_DISPATCH_RETRIES {
                             tracing::error!(
                                 subtask_id = %st.id.0,
                                 retry_count = new_retry,
@@ -5309,7 +5317,12 @@ fn nats_event_to_agent_event(event: &NatsTaskEvent) -> Option<uc_engine::AgentEv
                 .and_then(|v| v.as_str())
                 .unwrap_or("Unknown error")
                 .to_string();
-            let recoverable = json_bool_or_default(&event.data, "recoverable", false);
+            // Worker retry attempts announce themselves with `retry: true`
+            // on the intermediate subtask_failed event. Preserve that as
+            // recoverable so WatchTask consumers do not turn an actively
+            // retrying subtask into a terminal task failure.
+            let retrying = json_bool_or_default(&event.data, "retry", false);
+            let recoverable = retrying || json_bool_or_default(&event.data, "recoverable", false);
             let stderr_tail = event
                 .data
                 .get("stderr_tail")
@@ -6095,6 +6108,19 @@ impl<E: EngineApi + Send + Sync + 'static> TaskService for GrpcServer<E> {
         let event_rx = self.inner.event_tx.subscribe();
 
         let stream = async_stream::stream! {
+            // gRPC-Web does not expose response headers to the browser until
+            // the first stream message is flushed. A quiet cluster with an
+            // empty taskId has no replay, so without this ready heartbeat the
+            // dashboard's WatchTask would stay "connecting" forever even
+            // though unary TaskService calls succeed.
+            yield Ok(TaskEvent {
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                r#type: "heartbeat".to_string(),
+                task_id: String::new(),
+                subtask_id: None,
+                data: HashMap::from([("reason".to_string(), "stream_ready".to_string())]),
+            });
+
             // Phase 1: replay existing events from TaskStore.
             // When taskId is empty (TUI "watch all"), skip replay entirely.
             // TUI is stateless per launch — it only needs live events. Replayed
@@ -6593,16 +6619,16 @@ impl<E: EngineApi + Send + Sync + 'static> TaskService for GrpcServer<E> {
         };
         match result {
             Ok(task) => {
+                let attempt = task
+                    .subtasks
+                    .iter()
+                    .find(|node| node.id.0 == req.subtask_id)
+                    .map(|node| node.dispatch_retry_count)
+                    .unwrap_or(req.expected_attempt + 1);
                 if let Some(sink) = {
                     let store = self.inner.task_store.lock().await;
                     store.graph_shadow()
                 } {
-                    let attempt = task
-                        .subtasks
-                        .iter()
-                        .find(|node| node.id.0 == req.subtask_id)
-                        .map(|node| node.dispatch_retry_count)
-                        .unwrap_or(req.expected_attempt + 1);
                     let envelope = uc_types::ExecutionEnvelope::new(
                         &req.task_id,
                         &req.subtask_id,
@@ -6610,8 +6636,32 @@ impl<E: EngineApi + Send + Sync + 'static> TaskService for GrpcServer<E> {
                     );
                     sink.on_retry(&envelope).await;
                 }
+                // Broadcast the authoritative node reset to WatchTask
+                // subscribers. TaskStore::retry_subtask records it in the
+                // inline log but does not publish it; without this the
+                // dashboard only sees task_resumed and keeps the old failed
+                // subtask row through the retry.
+                let retried_event: TaskEvent = uc_engine::AgentEventType::SubtaskRetried {
+                    task_id: task.id.clone(),
+                    subtask_id: uc_types::TaskId(req.subtask_id.clone()),
+                    attempt_id: attempt,
+                }
+                .into();
+                let _ = self.inner.event_tx.send(retried_event);
                 self.publish_task_status_event(&req.task_id, "task_resumed")
                     .await;
+                let mut retry_data = serde_json::Map::new();
+                retry_data.insert(
+                    "attempt_id".to_string(),
+                    serde_json::Value::String(attempt.to_string()),
+                );
+                self.publish_task_control_event(
+                    &req.task_id,
+                    "subtask_retried",
+                    Some(&req.subtask_id),
+                    retry_data,
+                )
+                .await;
                 self.publish_ready_subtasks(&req.task_id).await;
                 Ok(Response::new(RetrySubtaskResponse {
                     success: true,
@@ -8743,6 +8793,31 @@ mod tests {
         assert_eq!(received.r#type, "SubtaskAssigned");
     }
 
+    #[tokio::test]
+    async fn watch_task_flushes_a_ready_heartbeat_for_an_empty_cluster() {
+        use futures::StreamExt;
+        use uc_engine::LocalEngine;
+
+        let server = GrpcServer::new(LocalEngine::new_fallback());
+        let mut stream = server
+            .watch_task(tonic::Request::new(WatchTaskRequest {
+                task_id: String::new(),
+            }))
+            .await
+            .unwrap()
+            .into_inner();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
+            .await
+            .expect("the ready heartbeat must be immediate")
+            .expect("the stream must stay open")
+            .expect("the heartbeat must not be an error");
+        assert_eq!(first.r#type, "heartbeat");
+        assert_eq!(
+            first.data.get("reason").map(String::as_str),
+            Some("stream_ready")
+        );
+    }
+
     #[test]
     fn grpc_server_new_is_sync() {
         // Verify GrpcServer::new() is not async — compile-time check
@@ -10186,15 +10261,7 @@ mod tests {
             summary: "done".into(),
         }])
         .unwrap();
-        let p = subtask_execute_payload(
-            "t-3",
-            &st,
-            "",
-            "proj",
-            "out",
-            &[],
-            Some(block.clone()),
-        );
+        let p = subtask_execute_payload("t-3", &st, "", "proj", "out", &[], Some(block.clone()));
         assert_eq!(p.context_block.as_ref(), Some(&block));
         let wire = serde_json::to_value(&p).unwrap();
         assert_eq!(wire["context_block"]["entries"][0]["node_id"], "n-1");

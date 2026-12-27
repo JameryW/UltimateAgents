@@ -140,6 +140,7 @@ pub struct MemorySearchRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum MemorySearchScope {
     Project { project_id: String },
+    Task { task_id: String },
     Global,
     All,
 }

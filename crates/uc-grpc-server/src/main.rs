@@ -38,6 +38,7 @@ use uc_engine::repos_config::{build_index_requests, load_repos_config};
 use uc_engine::scheduler::PostgresScheduleStore;
 use uc_engine::scheduler::{config::SchedulerFileConfig, ScheduleStore};
 use uc_engine::{EngineConfig, LocalEngine};
+use uc_grpc::auth::{GatewayCapabilityVerifier, RevocationList};
 use uc_grpc::server::{health_reporter, GrpcServer};
 use uc_grpc::AuthInterceptor;
 use uc_types::EngineApi;
@@ -1067,6 +1068,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         dashboard_token
     };
+    // Short-lived browser capabilities are signed by the Dashboard with the
+    // password/session-secret key. When the shared credential is configured
+    // here too, a signed capability is sufficient to enable the business-plane
+    // gate even if no static UC_DASHBOARD_TOKEN exists.
+    let capability_verifier = GatewayCapabilityVerifier::from_env();
+    let capability_revocations = RevocationList::from_env().map(Arc::new);
 
     tracing::info!(
         "UltimateAgents gRPC server listening on {} (gRPC-Web enabled)",
@@ -1098,7 +1105,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("Background workspace indexing finished");
     });
 
-    let server_builder = if business_token.is_empty() && worker_token.is_empty() {
+    let server_builder = if business_token.is_empty()
+        && capability_verifier.is_none()
+        && worker_token.is_empty()
+    {
         tracing::info!(
             "gRPC auth disabled (no UC_DASHBOARD_TOKEN/UC_WORKER_TOKEN — open access)"
         );
@@ -1125,9 +1135,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .add_service(proactive_service)
             .add_service(approval_service)
     } else {
-        tracing::info!("gRPC auth enabled (bearer tokens configured)");
+        tracing::info!(
+            "gRPC auth enabled (static bearer and/or signed session capabilities configured)"
+        );
 
-        let interceptor = AuthInterceptor::new(Arc::from(business_token.as_str()));
+        let mut interceptor = AuthInterceptor::new(Arc::from(business_token.as_str()));
+        if let Some(verifier) = capability_verifier {
+            interceptor = interceptor.with_capabilities(verifier);
+            if let Some(revocations) = capability_revocations {
+                interceptor = interceptor.with_revocations(revocations);
+            }
+        }
         let worker_interceptor = AuthInterceptor::new(Arc::from(worker_token.as_str()));
         let (case_service, trigger_service, attention_service, proactive_service, approval_service) =
             grpc_server

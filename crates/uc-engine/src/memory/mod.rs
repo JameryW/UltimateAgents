@@ -917,6 +917,13 @@ fn scope_allows(scope: &MemorySearchScope, key: &MemoryKey) -> bool {
             } if candidate_id == project_id
         ),
         MemorySearchScope::Global => matches!(key, MemoryKey::Global { .. }),
+        MemorySearchScope::Task { task_id } => matches!(
+            key,
+            MemoryKey::Task {
+                task_id: candidate_id,
+                ..
+            } if candidate_id == task_id
+        ),
         MemorySearchScope::All => true,
     }
 }
@@ -955,7 +962,9 @@ fn key_to_search_scope(key: &MemoryKey) -> MemorySearchScope {
             project_id: project_id.clone(),
         },
         MemoryKey::Global { .. } => MemorySearchScope::Global,
-        MemoryKey::Task { .. } => MemorySearchScope::All,
+        MemoryKey::Task { task_id, .. } => MemorySearchScope::Task {
+            task_id: task_id.clone(),
+        },
     }
 }
 
@@ -1443,7 +1452,7 @@ mod tests {
         };
         assert!(matches!(
             key_to_search_scope(&task_key),
-            MemorySearchScope::All
+            MemorySearchScope::Task { ref task_id } if task_id == "t1"
         ));
     }
 
@@ -1734,6 +1743,20 @@ mod tests {
             &project_b
         ));
         assert!(!scope_allows(&MemorySearchScope::Global, &project_a));
+        let task_t1 = MemoryKey::Task {
+            task_id: "t1".to_string(),
+            key: "decision".to_string(),
+        };
+        let task_t2 = MemoryKey::Task {
+            task_id: "t2".to_string(),
+            key: "decision".to_string(),
+        };
+        let task_scope = MemorySearchScope::Task {
+            task_id: "t1".to_string(),
+        };
+        assert!(scope_allows(&task_scope, &task_t1));
+        assert!(!scope_allows(&task_scope, &task_t2));
+        assert!(!scope_allows(&task_scope, &global));
     }
 
     #[test]

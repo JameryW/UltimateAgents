@@ -244,6 +244,15 @@ export function useGrpcWeb(opts: UseGrpcWebOptions) {
 
   // ponytail: use shared transport (single HTTP/2 connection for all gRPC-Web)
   const getTransport = useCallback(() => getSharedTransport(), []);
+  // WatchTask may be quiet (or an older Gateway may not flush stream headers
+  // until the first event). A successful unary call proves the Task/Engine
+  // transport is reachable, so do not leave panels stuck on "gRPC 未连接".
+  const markTransportReachable = useCallback(() => {
+    if (connectionStateRef.current !== "connecting" && connectionStateRef.current !== "reconnecting") return;
+    retryCountRef.current = 0;
+    setGrpcExhausted(false);
+    setConnectionState("connected");
+  }, []);
 
   const clearRetryTimer = useCallback(() => {
     if (retryTimerRef.current !== null) {
@@ -297,6 +306,10 @@ export function useGrpcWeb(opts: UseGrpcWebOptions) {
           signal: ac.signal,
           onHeader: () => {
             if (ac.signal.aborted) return;
+            // A healthy stream starts a fresh failure budget immediately —
+            // waiting for the first event would leave stale backoff/exhausted
+            // state on a quiet WatchTask stream.
+            retryCountRef.current = 0;
             setConnectionState("connected");
             setGrpcExhausted(false);
           },
@@ -305,6 +318,10 @@ export function useGrpcWeb(opts: UseGrpcWebOptions) {
         for await (const event of stream) {
           if (ac.signal.aborted) break;
           retryCountRef.current = 0;
+
+          // WatchTask flushes an initial ready heartbeat so gRPC-Web delivers
+          // response headers even when a quiet cluster has no task events.
+          if (event.type === "heartbeat") continue;
 
           // Handle sync_required: server tells us we missed events
           if (event.type === "sync_required") {
@@ -365,6 +382,7 @@ export function useGrpcWeb(opts: UseGrpcWebOptions) {
       const timeoutId = setTimeout(() => ac.abort(), 30_000);
       try {
         const resp = await client.submitTask(req, { signal: ac.signal });
+        markTransportReachable();
         return {
           success: resp.success,
           taskId: resp.taskId,
@@ -388,7 +406,7 @@ export function useGrpcWeb(opts: UseGrpcWebOptions) {
         clearTimeout(timeoutId);
       }
     },
-    [getTransport],
+    [getTransport, markTransportReachable],
   );
 
   const healthCheck = useCallback(async () => {
@@ -396,6 +414,7 @@ export function useGrpcWeb(opts: UseGrpcWebOptions) {
     const client = createClient(EngineService, transport);
     const req = create(HealthRequestSchema, {});
     const resp = await unaryWithTimeout((signal) => client.health(req, { signal }), "healthCheck");
+    markTransportReachable();
     return {
       status: resp.status,
       version: resp.version,
@@ -406,7 +425,7 @@ export function useGrpcWeb(opts: UseGrpcWebOptions) {
         details: c.details ?? undefined,
       })),
     };
-  }, [getTransport]);
+  }, [getTransport, markTransportReachable]);
 
   /** Fetch task list via gRPC-Web. Returns TasksData-compatible structure. */
   const listTasks = useCallback(async () => {
@@ -414,8 +433,9 @@ export function useGrpcWeb(opts: UseGrpcWebOptions) {
     const client = createClient(TaskService, transport);
     const req = create(ListTasksRequestSchema, {});
     const resp = await unaryWithTimeout((signal) => client.listTasks(req, { signal }), "listTasks");
+    markTransportReachable();
     return grpcTasksToDashboard(resp);
-  }, [getTransport]);
+  }, [getTransport, markTransportReachable]);
 
   /** Pause a running task via gRPC-Web. */
   const pauseTask = useCallback(async (taskId: string): Promise<GrpcTaskActionResult> => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import { getStoredToken } from "@/hooks/useAuth";
 import {
   EFFECT_STALE_STATUS,
@@ -6,6 +6,7 @@ import {
   appendEffectPage,
   effectCountLine,
   effectHeadline,
+  effectQueueSelection,
   effectOwnerLine,
   effectRequestLine,
   effectsFromPayload,
@@ -80,8 +81,10 @@ interface LoadedQueue {
  * deduped by effect id, and a failed page keeps the rows already held.
  */
 export function EffectQueue() {
-  const [status, setStatus] = useState<string>("UNKNOWN");
-  const [stale, setStale] = useState(false);
+  const [{ status, stale }, dispatchSelection] = useReducer(effectQueueSelection, {
+    status: "UNKNOWN",
+    stale: false,
+  });
   const [loaded, setLoaded] = useState<LoadedQueue | null>(null);
   const [failedFor, setFailedFor] = useState<string | null>(null);
   const [more, setMore] = useState<{ key: string; busy: boolean; failed: boolean } | null>(null);
@@ -149,7 +152,9 @@ export function EffectQueue() {
         <select
           aria-label="Receipt status"
           value={status}
-          onChange={(event) => setStatus(event.target.value)}
+          onChange={(event) =>
+            dispatchSelection({ type: "status", status: event.target.value })
+          }
           className="text-[10px] bg-transparent text-[var(--text-muted)]"
         >
           {EFFECT_STATUSES.map((value) => (
@@ -163,7 +168,9 @@ export function EffectQueue() {
             <input
               type="checkbox"
               checked={stale}
-              onChange={(event) => setStale(event.target.checked)}
+              onChange={(event) =>
+                dispatchSelection({ type: "stale", stale: event.target.checked })
+              }
               className="mr-1"
             />
             lease expired

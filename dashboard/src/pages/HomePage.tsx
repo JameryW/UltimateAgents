@@ -12,12 +12,15 @@ import {
   type ProductLanguage,
 } from "@/lib/productPageCopy";
 import { PRODUCT_SCREENSHOTS } from "@/lib/productShowcase";
+import { EnterpriseSolutions } from "@/components/home/EnterpriseSolutions";
 import { ProductTour } from "@/components/home/ProductTour";
+import { BrandMark } from "@/components/ui/brand-mark";
 import "../styles/homeRedesign.css";
 import "../styles/homeTheme.css";
 import "../styles/homeEffects.css";
 import "../styles/homeColor.css";
 import "../styles/homeAurora.css";
+import "../styles/homeEnterprise.css";
 import {
   cleanReplaySummary,
   fetchWorkflowReplays,
@@ -56,6 +59,7 @@ const NAV_SECTION_IDS = [
   "home-showcase",
   "home-agent-modes",
   "home-capabilities",
+  "home-enterprise",
   "home-workflow",
   "home-replay",
   "home-scenarios",
@@ -468,7 +472,7 @@ export default function HomePage() {
         <div className="home-shell">
           <nav className="home-nav" aria-label={copy.navAria}>
             <a className="home-brand" href="#home-overview">
-              <span className="home-brand-mark" aria-hidden="true">UA</span>
+              <BrandMark className="home-brand-mark" />
               <span>
                 <strong>UltimateAgents</strong>
                 <small>{copy.brandTagline}</small>
@@ -479,7 +483,7 @@ export default function HomePage() {
                 {navSections.map((section) => (
                   <a
                     key={section.id}
-                    className={`home-nav-link ${activeSection === section.id ? "home-nav-link-active" : ""}`}
+                    className={`home-nav-link ${section.id === "home-enterprise" ? "home-nav-link-enterprise" : ""} ${activeSection === section.id ? "home-nav-link-active" : ""}`}
                     href={`#${section.id}`}
                     aria-current={activeSection === section.id ? "true" : undefined}
                   >
@@ -692,6 +696,10 @@ export default function HomePage() {
               <span>{copy.systemMap.route[0]}</span><i aria-hidden="true">→</i><span>{copy.systemMap.route[1]}</span><i aria-hidden="true">→</i><span>{copy.systemMap.route[2]}</span><i aria-hidden="true">→</i><span>{copy.systemMap.route[3]}</span>
             </div>
           </div>
+        </section>
+
+        <section className="home-section home-enterprise-section" id="home-enterprise" aria-labelledby="enterprise-title">
+          <EnterpriseSolutions language={language} />
         </section>
 
         <section className="home-section home-workflow-section" id="home-workflow" aria-labelledby="workflow-title">
