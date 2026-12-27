@@ -322,6 +322,12 @@ test("forced temporary-password mode gates governance tabs and explains the boun
   assert.match(css, /\.terminal-app \.ent-editor\.ent-password-editor\.is-forced/);
   assert.match(css, /\.terminal-app \.ent-state-card\.ent-password-gate/);
   assert.match(api, /must_change_password: boolean;/);
+  // A rotated bearer changes sessionKey; the readiness effect must re-run
+  // after the session-reset effect or the managed dashboard stays on its
+  // loading screen until a full reload.
+  assert.match(app, /const sessionKey = auth\.isAuthenticated \? \(auth\.token \?\? "open-gateway"\) : null;/);
+  assert.match(app, /\}, \[auth\.isChecking, authReady, sessionKey, gatewayEnabled, grpcState,/);
+  assert.match(panel, /notifyAuthSessionUpdated\(\{/);
 });
 
 test("large documents trim unchanged context before the bounded fallback", () => {

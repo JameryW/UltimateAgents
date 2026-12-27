@@ -243,7 +243,7 @@ function App() {
       if (Object.keys(errors).length > 0) showToast(`Some panels failed to load`, "error");
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- dashboard object changes every render (hook returns new object literal); its methods (fetchInitial) are stable useCallbacks
-  }, [auth.isChecking, authReady, gatewayEnabled, grpcState, listWorkers, getSchedulerStatus, listEvents, listTasks]);
+  }, [auth.isChecking, authReady, sessionKey, gatewayEnabled, grpcState, listWorkers, getSchedulerStatus, listEvents, listTasks]);
 
   useEffect(() => {
     if (grpcState === "connected") {
