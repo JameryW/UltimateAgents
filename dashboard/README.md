@@ -100,9 +100,9 @@ real-screenshot tour directly below the hero and metrics:
   captures stay the focal point. On `≤700px` the header becomes two rows —
   brand + language + theme switches on row one, scrollable navigation links on
   row two — with tighter sizing at `≤370px` and a mark-only brand at `≤340px`.
-  The brand lockup stays on one line and English desktop navigation uses a
-  12px gap so all eight links, the language switch and the theme switch fit at
-  1600px without clipping.
+  The brand lockup stays on one line; the compact icon-only theme buttons
+  leave enough room for English desktop navigation to keep its normal gap so
+  all eight links and both switches fit at 1600px without clipping.
 - **Color & motion layer (`homeEffects.css`)**: the light palette now spans
   teal, cyan, cobalt, violet, amber and rose instead of a single green accent.
   Display headings and section kickers use an animated teal→blue→violet
@@ -117,6 +117,20 @@ real-screenshot tour directly below the hero and metrics:
   Every new animation and hover transform is disabled under
   `prefers-reduced-motion: reduce`; dark mode receives the same richer accents
   at lower luminance.
+- **Color depth pass (`homeColor.css`)**: removes the remaining large white /
+  pale blocks with a layered teal, periwinkle, apricot, rose and sky aurora on
+  the canvas and orb; a tinted glass topbar (mint → ivory → lavender → warm
+  peach) and richer `UA` mark; multi-hue runtime card (teal / lavender /
+  apricot) in both themes; a four-cell tinted metrics strip; stronger
+  tone-aware capability and realtime cards with always-visible colored lift;
+  scenario cards with accent top bars, stronger corner washes and colored
+  shadows; a tinted system map with per-layer surfaces and tone-tinted tags;
+  workflow nodes progressing through teal → blue → violet → amber → rose;
+  gradient active replay runs with a colored rail; and a deeper teal /
+  violet / apricot closing CTA. Extra warm and lemon blurred washes sit
+  beside the existing cool section blobs, and the additional blob motion is
+  disabled under reduced motion. Light text accents use darker contrast-safe
+  scenario hues.
 - **Theme-aware screenshot tour**: all five gallery entries now carry paired
   dark and light captures of the same live product surfaces, stored as
   optimized WebP files plus 560px rail thumbnails under `public/showcase/`.
@@ -128,9 +142,10 @@ real-screenshot tour directly below the hero and metrics:
   feedback from the current light/dark UI, and the production command center
   with its live connection status and multi-hue ambient theme.
 - Supporting CSS lives in `src/styles/productTour.css` and
-  `src/styles/homeRedesign.css` (loaded with the product route), plus the
-  theme layer in `src/styles/homeTheme.css`, keeping the shared
-  operations-shell styles isolated.
+  `src/styles/homeRedesign.css` (loaded with the product route), plus
+  `homeTheme.css` (theme palettes), `homeEffects.css` (multi-hue motion) and
+  `homeColor.css` (color depth), keeping the shared operations-shell styles
+  isolated.
 
 ## Operations dashboard polish
 

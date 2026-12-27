@@ -16,6 +16,7 @@ import { ProductTour } from "@/components/home/ProductTour";
 import "../styles/homeRedesign.css";
 import "../styles/homeTheme.css";
 import "../styles/homeEffects.css";
+import "../styles/homeColor.css";
 import {
   cleanReplaySummary,
   fetchWorkflowReplays,
