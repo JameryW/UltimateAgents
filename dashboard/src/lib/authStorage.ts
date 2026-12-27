@@ -19,6 +19,13 @@ export const GATEWAY_TOKEN_STORAGE_KEY = "uc_gateway_token";
 export const SESSION_EXPIRES_AT_STORAGE_KEY = "uc_session_expires_at";
 /** Absolute epoch-millisecond deadline for the short-lived Gateway capability. */
 export const GATEWAY_EXPIRES_AT_STORAGE_KEY = "uc_gateway_expires_at";
+/** Same-tab notification after a bearer is replaced by password rotation. */
+export const AUTH_SESSION_UPDATED_EVENT = "uc-auth-session-updated";
+
+export interface AuthSessionUpdatedDetail {
+  expiresAtMs: number | null;
+  expiresIn?: number | null;
+}
 
 function storage(): Storage | null {
   try {
@@ -248,6 +255,16 @@ export function storeGatewayCapability(token: string, expiresAtMs: number | null
     }
   } catch {
     /* localStorage may be unavailable (private mode, SSR) */
+  }
+}
+
+/** Tell useAuth that the stored bearer/deadline was replaced in this tab. */
+export function notifyAuthSessionUpdated(detail: AuthSessionUpdatedDetail): void {
+  try {
+    if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+    window.dispatchEvent(new CustomEvent<AuthSessionUpdatedDetail>(AUTH_SESSION_UPDATED_EVENT, { detail }));
+  } catch {
+    /* non-browser/SSR environments have no live hook to update */
   }
 }
 

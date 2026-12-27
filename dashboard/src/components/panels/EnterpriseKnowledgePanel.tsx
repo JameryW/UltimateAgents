@@ -126,6 +126,14 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
   const [retrievalError, setRetrievalError] = useState("");
   const [retrieval, setRetrieval] = useState<KnowledgeSearchResult | null>(null);
   const detailRef = useRef<HTMLElement>(null);
+  const revisionRequestRef = useRef(0);
+  const revisionAbortRef = useRef<AbortController | null>(null);
+
+  const invalidateRevisionRequest = () => {
+    revisionRequestRef.current += 1;
+    revisionAbortRef.current?.abort();
+    revisionAbortRef.current = null;
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -157,6 +165,9 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
   }, [nonce, projectFilter, statusFilter, appliedQuery]);
 
   useEffect(() => {
+    revisionRequestRef.current += 1;
+    revisionAbortRef.current?.abort();
+    revisionAbortRef.current = null;
     if (!selectedId) return;
     const controller = new AbortController();
     Promise.all([
@@ -178,7 +189,10 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
       .finally(() => {
         if (!controller.signal.aborted) setDetailLoading(false);
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      revisionAbortRef.current?.abort();
+    };
   }, [selectedId, nonce]);
 
   const revisionComparison = useMemo(() => {
@@ -216,6 +230,9 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
   }, [detailFocusKey, editing, preview]);
 
   const refresh = useCallback((clearAction = true, reloadDetail = true) => {
+    revisionRequestRef.current += 1;
+    revisionAbortRef.current?.abort();
+    revisionAbortRef.current = null;
     if (clearAction) setActionError("");
     setLoading(true);
     if (selectedId && reloadDetail) setDetailLoading(true);
@@ -229,6 +246,7 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
   }, [overview?.projects, projectFilter]);
 
   const selectEntry = (entryId: string) => {
+    invalidateRevisionRequest();
     setSelectedId(entryId);
     setDetailLoading(true);
     setDetail(null);
@@ -244,6 +262,7 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
   };
 
   const clearSelection = () => {
+    invalidateRevisionRequest();
     setSelectedId(null);
     setDetail(null);
     setRevisions([]);
@@ -257,6 +276,7 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
 
   const applyFilters = (event: FormEvent) => {
     event.preventDefault();
+    invalidateRevisionRequest();
     setLoading(true);
     setSelectedId(null);
     setDetail(null);
@@ -288,6 +308,7 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
   };
 
   const beginCreate = () => {
+    invalidateRevisionRequest();
     setSelectedId(null);
     setDetail(null);
     setRevisions([]);
@@ -307,6 +328,7 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
 
   const beginEdit = () => {
     if (!detail) return;
+    invalidateRevisionRequest();
     setForm(formFromDetail(detail));
     setEditing(true);
     setFormError("");
@@ -372,6 +394,7 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
   ) => {
     if (!detail || busyAction) return;
     setBusyAction(busyKey);
+    invalidateRevisionRequest();
     setActionError("");
     setNotice("");
     try {
@@ -458,15 +481,25 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
 
   const openRevision = async (version: number) => {
     if (!detail) return;
+    const entryId = detail.entry.id;
+    invalidateRevisionRequest();
+    const requestId = revisionRequestRef.current;
+    const controller = new AbortController();
+    revisionAbortRef.current = controller;
     setDetailLoading(true);
     setActionError("");
     try {
-      const revision = await enterpriseApi.getRevision(detail.entry.id, version);
+      const revision = await enterpriseApi.getRevision(entryId, version, controller.signal);
+      if (controller.signal.aborted || requestId !== revisionRequestRef.current) return;
       setPreview(revision);
     } catch (reason) {
+      if (controller.signal.aborted || requestId !== revisionRequestRef.current) return;
       setActionError(enterpriseErrorMessage(reason) || "无法读取修订版本");
     } finally {
-      setDetailLoading(false);
+      if (requestId === revisionRequestRef.current) {
+        setDetailLoading(false);
+        if (revisionAbortRef.current === controller) revisionAbortRef.current = null;
+      }
     }
   };
 
@@ -717,13 +750,23 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
                     <code>v{preview.version} → v{detail.revision.version}</code>
                     <span className="ent-diff-stat"><b className="is-add">+{revisionComparison.added}</b> <b className="is-remove">−{revisionComparison.removed}</b></span>
                   </div>
-                  {revisionComparison.truncated ? <p className="ent-diff-note">文档过大，已按整块替换显示；下方可查看历史版本全文。</p> : null}
+                  {revisionComparison.truncated ? (
+                    <p className="ent-diff-note">
+                      文档过大，已按整块替换显示
+                      {revisionComparison.omitted ? `；另有 ${revisionComparison.omitted} 行变更已省略，仅展示前 200 行移除与新增` : ""}
+                      ；下方可查看历史版本全文。
+                    </p>
+                  ) : null}
                   {revisionComparison.metadataChanged && revisionComparison.added === 0 && revisionComparison.removed === 0 ? <p className="ent-diff-note">正文相同，但标题、摘要或标签发生了变化。</p> : null}
                   {revisionComparison.added === 0 && revisionComparison.removed === 0 && !revisionComparison.metadataChanged ? <p className="ent-diff-note">该修订与当前正文、标题、摘要和标签完全一致。</p> : null}
                   {revisionComparison.added > 0 || revisionComparison.removed > 0 ? (
                     <ol className="ent-diff-body" aria-label="行级正文差异（历史版本到当前修订）">
                       {revisionComparison.rows.map((row, index) => isDiffGap(row) ? (
-                        <li className="ent-diff-gap" key={`gap-${index}`}>⋯ {row.count} 行未变更 ⋯</li>
+                        <li className="ent-diff-gap" key={`gap-${index}`}>
+                          {row.omittedChanges
+                            ? `⋯ 已折叠 ${row.count} 行（含 ${row.omittedChanges} 行变更）⋯`
+                            : `⋯ ${row.count} 行未变更 ⋯`}
+                        </li>
                       ) : (
                         <li className={`ent-diff-line is-${row.kind}`} key={`${row.kind}-${row.oldLine ?? "n"}-${row.newLine ?? "n"}-${index}`}>
                           <span className="ent-diff-sign" aria-hidden="true">{row.kind === "add" ? "+" : row.kind === "remove" ? "−" : " "}</span>
@@ -752,7 +795,7 @@ export function EnterpriseKnowledgePanel({ me }: { me: EnterpriseMe }) {
                 <ol className="ent-revision-list">
                   {revisions.map((revision) => (
                     <li key={revision.version}>
-                      <button type="button" className={`ent-revision-item ${preview?.version === revision.version ? "is-active" : ""}`} onClick={() => void openRevision(revision.version)}>
+                  <button type="button" className={`ent-revision-item ${preview?.version === revision.version ? "is-active" : ""}`} onClick={() => void openRevision(revision.version)} disabled={detailLoading}>
                         <span className="ent-revision-version">v{revision.version}</span>
                         <span className="ent-revision-copy"><strong>{revision.title || "（无标题）"}</strong><small>{revision.author_name || revision.author} · {formatTime(revision.updated_at)}{revision.change_note ? ` · ${revision.change_note}` : ""}</small></span>
                         <span className={`ent-status ${statusTone(revision.status)}`}>{REVISION_STATUS_LABELS[revision.status] ?? revision.status}</span>

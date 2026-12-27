@@ -172,6 +172,8 @@ test("useAuth initial SSR state is fail-closed and exposes status/expiry metadat
     assert.match(source, /gatewayRefreshDelayMs/);
     assert.match(source, /storeGatewayCapability/);
     assert.match(source, /revokeSession/);
+    assert.match(source, /AUTH_SESSION_UPDATED_EVENT/);
+    assert.match(source, /setExpiresAt\(getStoredSessionExpiry\(stored\)\)/);
     assert.match(source, /window\.setTimeout\([\s\S]*?endSession\(AUTH_SESSION_EXPIRED_MESSAGE\)/);
     assert.match(source, /clearStoredSession\(\)/);
   } finally {

@@ -71,10 +71,30 @@ test("login response parser maps the signed session and gateway capability", () 
   assert.equal(outcome.session.expiresIn, 43200);
   assert.equal(outcome.session.expiresAt, 1_800_000_000);
   assert.equal(outcome.session.username, "operator");
+  assert.equal(outcome.session.mustChangePassword, undefined);
 
   const openGateway = parseLoginResponse({ ...SESSION_PAYLOAD, gateway_access_token: null }, 200);
   assert.equal(openGateway.ok, true);
   assert.equal(openGateway.session.gatewayAccessToken, "");
+  const forcedRotation = parseLoginResponse(
+    {
+      ...SESSION_PAYLOAD,
+      gateway_access_token: null,
+      auth_mode: "rbac",
+      must_change_password: true,
+    },
+    200,
+  );
+  assert.equal(forcedRotation.ok, true);
+  assert.equal(forcedRotation.session.mustChangePassword, true);
+  assert.equal(
+    parseLoginResponse(
+      { ...SESSION_PAYLOAD, must_change_password: "yes" },
+      200,
+    ).session.mustChangePassword,
+    undefined,
+    "only a literal boolean true requests forced rotation",
+  );
 
   for (const broken of [
     { ...SESSION_PAYLOAD, access_token: "" },

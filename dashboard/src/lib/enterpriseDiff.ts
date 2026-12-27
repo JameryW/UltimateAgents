@@ -12,6 +12,8 @@ export interface DiffLine {
 export interface DiffGap {
   kind: "gap";
   count: number;
+  /** Changed rows inside a middle-folded block, when rendering is capped. */
+  omittedChanges?: number;
 }
 
 export type DiffRow = DiffLine | DiffGap;
@@ -21,34 +23,71 @@ export interface DiffResult {
   added: number;
   removed: number;
   truncated: boolean;
+  /** Changed lines omitted from a bounded fallback block-replacement view. */
+  omitted?: number;
 }
 
 const MAX_LCS_CELLS = 400_000;
 const MAX_DIFF_LINES = 5_000;
+const MAX_FALLBACK_LINES_PER_SIDE = 200;
+const COMPACT_RENDER_LIMIT = 200;
+const COMPACT_RENDER_THRESHOLD = 600;
 
 function splitLines(text: string): string[] {
   const normalized = String(text ?? "").replace(/\r\n?/g, "\n").replace(/\n+$/, "");
   return normalized ? normalized.split("\n") : [];
 }
 
-function fallbackDiff(a: string[], b: string[]): DiffResult {
+function fallbackDiff(
+  a: string[],
+  b: string[],
+  prefix: number,
+  suffix: number,
+): DiffResult {
   const lines: DiffLine[] = [];
-  a.forEach((text, index) => lines.push({ kind: "remove", text, oldLine: index + 1, newLine: null }));
-  b.forEach((text, index) => lines.push({ kind: "add", text, oldLine: null, newLine: index + 1 }));
-  return { lines, added: b.length, removed: a.length, truncated: true };
+  for (let index = 0; index < prefix; index += 1) {
+    lines.push({ kind: "same", text: a[index]!, oldLine: index + 1, newLine: index + 1 });
+  }
+  const oldEnd = a.length - suffix;
+  const newEnd = b.length - suffix;
+  const oldMiddle = oldEnd - prefix;
+  const newMiddle = newEnd - prefix;
+  const shownOld = Math.min(oldMiddle, MAX_FALLBACK_LINES_PER_SIDE);
+  const shownNew = Math.min(newMiddle, MAX_FALLBACK_LINES_PER_SIDE);
+  for (let index = prefix; index < prefix + shownOld; index += 1) {
+    lines.push({ kind: "remove", text: a[index]!, oldLine: index + 1, newLine: null });
+  }
+  for (let index = prefix; index < prefix + shownNew; index += 1) {
+    lines.push({ kind: "add", text: b[index]!, oldLine: null, newLine: index + 1 });
+  }
+  for (let index = 0; index < suffix; index += 1) {
+    lines.push({
+      kind: "same",
+      text: a[oldEnd + index]!,
+      oldLine: oldEnd + index + 1,
+      newLine: newEnd + index + 1,
+    });
+  }
+  return {
+    lines,
+    added: newMiddle,
+    removed: oldMiddle,
+    truncated: true,
+    omitted: oldMiddle - shownOld + (newMiddle - shownNew),
+  };
 }
 
 /**
  * Compare two text revisions line by line.
  *
- * The DP table is capped for very large documents; those fall back to a
- * clearly marked whole-block replacement rather than allocating unbounded
- * memory in the browser.
+ * A shared prefix/suffix is trimmed before sizing the DP table, so a large
+ * unchanged document is not reported as a full rewrite. If the changed middle
+ * still exceeds the bounds, it falls back to a clearly marked block
+ * replacement rather than allocating unbounded memory in the browser.
  */
 export function diffLines(before: string, after: string): DiffResult {
   const a = splitLines(before);
   const b = splitLines(after);
-  if (a.length > MAX_DIFF_LINES || b.length > MAX_DIFF_LINES) return fallbackDiff(a, b);
   let prefix = 0;
   while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
   let suffix = 0;
@@ -61,7 +100,13 @@ export function diffLines(before: string, after: string): DiffResult {
   }
   const midA = a.slice(prefix, a.length - suffix);
   const midB = b.slice(prefix, b.length - suffix);
-  if ((midA.length + 1) * (midB.length + 1) > MAX_LCS_CELLS) return fallbackDiff(a, b);
+  if (
+    midA.length > MAX_DIFF_LINES
+    || midB.length > MAX_DIFF_LINES
+    || (midA.length + 1) * (midB.length + 1) > MAX_LCS_CELLS
+  ) {
+    return fallbackDiff(a, b, prefix, suffix);
+  }
 
   const m = midA.length;
   const n = midB.length;
@@ -133,6 +178,19 @@ export function compactDiffLines(lines: readonly DiffLine[], context = 2): DiffR
     }
   });
   if (gap > 0) rows.push({ kind: "gap", count: gap });
+  if (lines.length > COMPACT_RENDER_THRESHOLD && rows.length > COMPACT_RENDER_LIMIT) {
+    const half = Math.floor((COMPACT_RENDER_LIMIT - 1) / 2);
+    const omitted = rows.slice(half, rows.length - half);
+    const omittedChanges = omitted.reduce(
+      (total, row) => total + (isDiffGap(row) ? (row.omittedChanges ?? 0) : row.kind === "same" ? 0 : 1),
+      0,
+    );
+    return [
+      ...rows.slice(0, half),
+      { kind: "gap", count: omitted.length, omittedChanges },
+      ...rows.slice(rows.length - half),
+    ];
+  }
   return rows;
 }
 

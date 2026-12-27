@@ -9,6 +9,7 @@ from ultimate_agents.enterprise import EnterpriseError, EnterpriseServices
 from ultimate_agents.enterprise.access import (
     BUILTIN_ROLE_MAP,
     ENTERPRISE_TOKEN_PREFIX,
+    MAX_SESSIONS_PER_USER,
     PERMISSION_CODES,
     PERMISSIONS,
     generate_temporary_password,
@@ -106,6 +107,7 @@ def test_managed_user_gets_hashed_credentials_scoped_grants_and_own_session(serv
     assert created["roles"] == [
         {"role_id": "knowledge_author", "role_name": "Knowledge author", "projects": ["atlas"]}
     ]
+    assert created["must_change_password"] is False
 
     outcome = services.access.authenticate("ALICE", password)
     assert outcome is not None
@@ -133,7 +135,25 @@ def test_generated_temporary_password_is_strong_and_returned_only_once(services)
     assert created["temporary_password"] == password
     assert len(password) >= 20
     validate_password(password, username="temp-user")
-    assert services.access.authenticate("temp-user", password) is not None
+    temporary_login = services.access.authenticate("temp-user", password)
+    assert temporary_login is not None
+    assert temporary_login["must_change_password"] is True
+    assert temporary_login["principal"].must_change_password is True
+    assert (
+        services.access.serialize_principal(temporary_login["principal"])["must_change_password"]
+        is True
+    )
+    rotated = services.access.change_own_password(
+        temporary_login["principal"],
+        current_password=password,
+        new_password="Fresh-Credential!2026",
+        user_agent="Firefox on Linux",
+        client_host="198.51.100.44",
+    )
+    assert rotated["user"]["must_change_password"] is False
+    settled = services.access.verify_session(rotated["access_token"])
+    assert settled is not None and settled.must_change_password is False
+    assert services.access.authenticate("temp-user", password) is None
     listed = services.access.list_users(_owner(services))
     assert "temporary_password" not in listed["items"][0]
     for _ in range(5):
@@ -183,9 +203,11 @@ def test_disable_reset_revoke_and_change_own_password_immediately_invalidate_tok
     reset = services.access.reset_password(owner, "rita", password=None)
     temporary = reset["temporary_password"]
     assert validate_password(temporary, username="rita")
+    assert reset["must_change_password"] is True
     assert services.access.verify_session(token_three) is None
     assert services.access.authenticate("rita", password) is None
     new_principal, token_four = _login(services, "rita", temporary)
+    assert new_principal.must_change_password is True
 
     # Self-service rotation verifies the current password and returns a fresh token.
     with pytest.raises(EnterpriseError) as wrong:
@@ -197,8 +219,11 @@ def test_disable_reset_revoke_and_change_own_password_immediately_invalidate_tok
         new_principal, current_password=temporary, new_password="Another-Strong!99"
     )
     assert rotated["access_token"].startswith("uce1.")
+    assert rotated["user"]["must_change_password"] is False
     assert services.access.verify_session(token_four) is None
-    assert services.access.verify_session(rotated["access_token"]).username == "rita"
+    rotated_principal = services.access.verify_session(rotated["access_token"])
+    assert rotated_principal.username == "rita"
+    assert rotated_principal.must_change_password is False
     assert services.access.authenticate("rita", temporary) is None
     assert services.access.authenticate("rita", "Another-Strong!99") is not None
     # Self-revocation is allowed and invalidates the presented token.
@@ -587,3 +612,195 @@ def test_session_revocation_permissions_expiry_cleanup_and_device_sanitizing(ser
     assert result["revoked"] is True
     assert services.access.verify_session(target["access_token"]) is None
     assert rita is not None
+
+
+def test_session_registry_caps_active_sessions_per_user_and_keeps_newest(services):
+    _user(services, "rita", "viewer", password="Rev1ew-Strong!Pass")
+    _user(services, "other", "viewer", password="Guest-Viewer!Pass99")
+    owner = _owner(services)
+    base = float(int(time.time()))
+    logins = [
+        services.access.authenticate("rita", "Rev1ew-Strong!Pass", now=base + index)
+        for index in range(MAX_SESSIONS_PER_USER + 5)
+    ]
+    assert all(login is not None for login in logins)
+    tokens = [login["access_token"] for login in logins if login is not None]
+    ids = [login["session_id"] for login in logins if login is not None]
+
+    # The five oldest device sessions were evicted; the new login is protected.
+    assert all(services.access.verify_session(token, now=base + 60) is None for token in tokens[:5])
+    assert all(
+        services.access.verify_session(token, now=base + 60).username == "rita"
+        for token in tokens[5:]
+    )
+    rows = services.access._user_session_rows("rita")
+    assert len(rows) == MAX_SESSIONS_PER_USER
+    assert {record["id"] for _key, record in rows} == set(ids[-MAX_SESSIONS_PER_USER:])
+    listing = services.access.list_sessions(
+        owner, username="rita", limit=100, now=base + 60, current_token=tokens[-1]
+    )
+    assert listing["total"] == MAX_SESSIONS_PER_USER
+    assert len(listing["items"]) == MAX_SESSIONS_PER_USER
+    assert next(item for item in listing["items"] if item["current"])["id"] == ids[-1]
+
+    # One user's cap does not affect another user's live session.
+    other = services.access.authenticate("other", "Guest-Viewer!Pass99", now=base + 61)
+    assert other is not None
+    assert services.access.verify_session(other["access_token"], now=base + 62).username == "other"
+    assert services.access.list_sessions(owner, username="other", now=base + 62)["total"] == 1
+
+    # Logout frees a slot and the next login does not evict any survivor.
+    assert services.access.logout_session(tokens[-1], now=base + 63) == 1
+    assert len(services.access._user_session_rows("rita")) == MAX_SESSIONS_PER_USER - 1
+    replacement = services.access.authenticate("rita", "Rev1ew-Strong!Pass", now=base + 64)
+    assert replacement is not None
+    assert len(services.access._user_session_rows("rita")) == MAX_SESSIONS_PER_USER
+    assert services.access.verify_session(tokens[5], now=base + 65).username == "rita"
+
+
+def test_delegated_admin_cannot_take_over_target_promoted_during_mutation(services, monkeypatch):
+    owner = _owner(services)
+    coord_role = services.access.create_role(
+        owner,
+        name="Scoped coordinator",
+        permissions=[
+            "dashboard.read",
+            "access.read",
+            "access.manage",
+            "knowledge.read",
+            "knowledge.write",
+        ],
+    )
+    _user(services, "coord", coord_role["id"], password="Leaders-Only!Pass9")
+    _user(services, "bob", "knowledge_author", password="In1tial-Bearer-Pass!9")
+    high_role = services.access.create_role(
+        owner, name="High authority", permissions=["tasks.read", "tasks.manage"]
+    )
+    coord = services.access.authenticate("coord", "Leaders-Only!Pass9")["principal"]
+    original_mutate = services.state.mutate
+    promoted: set[str] = set()
+
+    def promote_before_target_write(namespace, key, change, **kwargs):
+        if (
+            namespace == "enterprise_users"
+            and key in ("bob", "carol")
+            and key not in promoted
+            and services.access._get_user(key) is not None
+        ):
+            promoted.add(key)
+            services.access.update_user(
+                owner, key, bindings=[{"role_id": high_role["id"], "projects": ["*"]}]
+            )
+        return original_mutate(namespace, key, change, **kwargs)
+
+    monkeypatch.setattr(services.state, "mutate", promote_before_target_write)
+    with pytest.raises(EnterpriseError) as reset_blocked:
+        services.access.reset_password(coord, "bob", password="Takeover-High!Pass9")
+    assert reset_blocked.value.code == "target_out_of_scope"
+    assert services.access.authenticate("bob", "In1tial-Bearer-Pass!9") is not None
+    assert services.access.authenticate("bob", "Takeover-High!Pass9") is None
+
+    _user(services, "carol", "knowledge_author", password="In1tial-Draft-Pass!9")
+    with pytest.raises(EnterpriseError) as disable_blocked:
+        services.access.update_user(coord, "carol", active=False)
+    assert disable_blocked.value.code == "target_out_of_scope"
+    assert services.access._get_user("carol")["active"] is True
+
+    with pytest.raises(EnterpriseError) as revoke_blocked:
+        services.access.revoke_user_sessions(coord, "carol")
+    assert revoke_blocked.value.code == "target_out_of_scope"
+    assert services.access.authenticate("carol", "In1tial-Draft-Pass!9") is not None
+
+
+def test_delegated_admin_cannot_revoke_session_of_concurrently_promoted_target(
+    services, monkeypatch
+):
+    owner = _owner(services)
+    coord_role = services.access.create_role(
+        owner,
+        name="Session coordinator",
+        permissions=[
+            "dashboard.read",
+            "access.read",
+            "access.manage",
+            "knowledge.read",
+            "knowledge.write",
+        ],
+    )
+    _user(services, "coord", coord_role["id"], password="Leaders-Only!Pass9")
+    _user(services, "bob", "knowledge_author", password="In1tial-Bearer-Pass!9")
+    high_role = services.access.create_role(
+        owner, name="High authority", permissions=["tasks.read", "tasks.manage"]
+    )
+    coord = services.access.authenticate("coord", "Leaders-Only!Pass9")["principal"]
+    bob_session = services.access.authenticate("bob", "In1tial-Bearer-Pass!9")
+    original_delete = services.state.delete
+    promoted = False
+
+    def promote_before_session_delete(namespace, key, **kwargs):
+        nonlocal promoted
+        if namespace == "enterprise_sessions" and not promoted:
+            promoted = True
+            services.access.update_user(
+                owner, "bob", bindings=[{"role_id": high_role["id"], "projects": ["*"]}]
+            )
+        return original_delete(namespace, key, **kwargs)
+
+    monkeypatch.setattr(services.state, "delete", promote_before_session_delete)
+    with pytest.raises(EnterpriseError) as blocked:
+        services.access.revoke_session(coord, bob_session["session_id"])
+    assert promoted is True
+    assert blocked.value.code == "target_out_of_scope"
+    assert services.access.verify_session(bob_session["access_token"]) is not None
+
+
+def test_delegated_admin_cannot_delete_role_beyond_own_authority(services):
+    owner = _owner(services)
+    coord_role = services.access.create_role(
+        owner,
+        name="Limited admin",
+        permissions=["dashboard.read", "access.read", "access.manage"],
+    )
+    _user(services, "coord", coord_role["id"], password="Leaders-Only!Pass9")
+    high_role = services.access.create_role(
+        owner, name="High authority", permissions=["tasks.read", "tasks.manage"]
+    )
+    coord = services.access.authenticate("coord", "Leaders-Only!Pass9")["principal"]
+    with pytest.raises(EnterpriseError) as edit_blocked:
+        services.access.update_role(coord, high_role["id"], description="Nope")
+    assert edit_blocked.value.code == "target_out_of_scope"
+    with pytest.raises(EnterpriseError) as delete_blocked:
+        services.access.delete_role(coord, high_role["id"])
+    assert delete_blocked.value.code == "target_out_of_scope"
+    assert services.access.get_role(high_role["id"]) is not None
+
+
+def test_session_listing_paginates_without_losing_or_repeating_devices(services):
+    _user(services, "rita", "viewer", password="Rev1ew-Strong!Pass")
+    _user(services, "other", "viewer", password="Guest-Viewer!Pass99")
+    owner = _owner(services)
+    base = float(int(time.time()))
+    for index in range(3):
+        assert (
+            services.access.authenticate("rita", "Rev1ew-Strong!Pass", now=base + index)
+            is not None
+        )
+    assert services.access.authenticate("other", "Guest-Viewer!Pass99", now=base + 10) is not None
+    first = services.access.list_sessions(owner, limit=2, now=base + 20)
+    assert first["total"] == 4 and len(first["items"]) == 2 and first["next_cursor"]
+    second = services.access.list_sessions(
+        owner, limit=2, cursor=first["next_cursor"], now=base + 20
+    )
+    assert second["total"] == 4 and len(second["items"]) == 2 and second["next_cursor"] is None
+    assert {item["id"] for item in first["items"]}.isdisjoint(
+        {item["id"] for item in second["items"]}
+    )
+    assert [item["expires_at"] for item in first["items"]] == sorted(
+        [item["expires_at"] for item in first["items"]], reverse=True
+    )
+    rita = services.access.list_sessions(owner, username="rita", limit=2, now=base + 20)
+    assert rita["total"] == 3 and len(rita["items"]) == 2 and rita["next_cursor"]
+    for bad_cursor in ("garbage", "123:nothex", ":abc", "1:" + "A" * 24):
+        with pytest.raises(EnterpriseError) as invalid:
+            services.access.list_sessions(owner, cursor=bad_cursor, now=base + 20)
+        assert invalid.value.code == "invalid_cursor"

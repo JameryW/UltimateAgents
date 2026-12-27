@@ -97,6 +97,7 @@ export interface EnterprisePrincipal {
   permissions: string[];
   global_permissions: string[];
   scoped_permissions: Record<string, string[]>;
+  must_change_password: boolean;
 }
 
 export interface EnterpriseMe {
@@ -292,7 +293,7 @@ export interface EnterpriseApi {
   me(signal?: AbortSignal): Promise<EnterpriseMe>;
   accessOverview(signal?: AbortSignal): Promise<EnterpriseAccessOverview>;
   listUsers(params?: { q?: string; status?: string; limit?: number; cursor?: string }, signal?: AbortSignal): Promise<{ items: EnterpriseUser[]; next_cursor: string | null; limit: number }>;
-  listSessions(params?: { username?: string; limit?: number }, signal?: AbortSignal): Promise<{ items: EnterpriseSession[]; total: number; limit: number }>;
+  listSessions(params?: { username?: string; limit?: number; cursor?: string }, signal?: AbortSignal): Promise<{ items: EnterpriseSession[]; total: number; limit: number; next_cursor: string | null }>;
   revokeSession(sessionId: string): Promise<{ revoked: boolean; session_id: string; username: string }>;
   createUser(body: { username: string; display_name?: string; email?: string; password?: string; bindings: Array<{ role_id: string; projects: string[] }> }): Promise<EnterpriseUser>;
   updateUser(username: string, body: { display_name?: string; email?: string; active?: boolean; bindings?: Array<{ role_id: string; projects: string[] }> }): Promise<EnterpriseUser>;

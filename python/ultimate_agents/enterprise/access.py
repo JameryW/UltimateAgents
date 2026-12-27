@@ -63,6 +63,7 @@ MAX_PROJECTS_PER_BINDING = 100
 MAX_USERS_PAGE = 100
 MAX_CUSTOM_ROLES = 100
 MAX_SESSIONS_PAGE = 100
+MAX_SESSIONS_PER_USER = 50
 SESSION_SCAN_LIMIT = 5000
 MAX_USER_AGENT_LENGTH = 240
 MAX_CLIENT_HOST_LENGTH = 80
@@ -324,6 +325,7 @@ class Principal:
     kind: str
     bindings: tuple[RoleBinding, ...]
     permissions: frozenset[str]
+    must_change_password: bool = False
 
     @property
     def is_owner(self) -> bool:
@@ -742,6 +744,7 @@ class AccessControlService:
                 if self.can(principal, permission)
             ),
             "scoped_permissions": scoped,
+            "must_change_password": bool(principal.must_change_password),
         }
 
     def record_denied(
@@ -929,6 +932,7 @@ class AccessControlService:
             kind="user",
             bindings=tuple(bindings),
             permissions=permissions,
+            must_change_password=bool(user.get("must_change_password")),
         )
 
     def _serialize_user(self, user: dict[str, Any]) -> dict[str, Any]:
@@ -953,6 +957,7 @@ class AccessControlService:
             "updated_by": str(user.get("updated_by") or ""),
             "last_login_at": user.get("last_login_at"),
             "session_version": int(user.get("session_version") or 1),
+            "must_change_password": bool(user.get("must_change_password")),
         }
 
     def _normalize_bindings(self, actor: Principal, raw_bindings: Any) -> list[dict[str, Any]]:
@@ -1103,6 +1108,7 @@ class AccessControlService:
             "active": True,
             "bindings": normalized_bindings,
             "session_version": 1,
+            "must_change_password": temporary is not None,
             "created_at": now,
             "created_by": actor.id,
             "updated_at": now,
@@ -1188,6 +1194,10 @@ class AccessControlService:
         def change(current: dict[str, Any]) -> dict[str, Any]:
             if not current or current.get("username") != normalized:
                 raise NotFoundError("User not found", code="user_not_found")
+            # Authority may have been promoted after the preflight snapshot.
+            # Re-check the locked current row so a delegated administrator
+            # cannot deactivate or downgrade a newly elevated target.
+            self._assert_actor_covers_target(actor, self._principal_from_user(current))
             updated = dict(current)
             if display_name is not None and display is not current.get("display_name"):
                 updated["display_name"] = display
@@ -1258,9 +1268,11 @@ class AccessControlService:
         def change(current: dict[str, Any]) -> dict[str, Any]:
             if not current:
                 raise NotFoundError("User not found", code="user_not_found")
+            self._assert_actor_covers_target(actor, self._principal_from_user(current))
             updated = dict(current)
             updated["password_hash"] = encoded
             updated["session_version"] = int(current.get("session_version") or 1) + 1
+            updated["must_change_password"] = temporary is not None
             updated["updated_at"] = utc_now_iso()
             updated["updated_by"] = actor.id
             return updated
@@ -1298,6 +1310,8 @@ class AccessControlService:
         def change(current: dict[str, Any]) -> dict[str, Any]:
             if not current:
                 raise NotFoundError("User not found", code="user_not_found")
+            if not actor.is_owner and actor.username != normalized:
+                self._assert_actor_covers_target(actor, self._principal_from_user(current))
             updated = dict(current)
             updated["session_version"] = int(current.get("session_version") or 1) + 1
             updated["updated_at"] = utc_now_iso()
@@ -1359,6 +1373,7 @@ class AccessControlService:
             updated = dict(current)
             updated["password_hash"] = encoded
             updated["session_version"] = int(current.get("session_version") or 1) + 1
+            updated["must_change_password"] = False
             updated["updated_at"] = utc_now_iso(now_ts)
             updated["updated_by"] = actor.id
             return updated
@@ -1425,20 +1440,27 @@ class AccessControlService:
         )
         return record
 
-    def _user_session_rows(self, username: str) -> list[tuple[str, dict[str, Any]]]:
+    def _user_session_rows(
+        self, username: str, *, limit: int = SESSION_SCAN_LIMIT
+    ) -> list[tuple[str, dict[str, Any]]]:
         rows: list[tuple[str, dict[str, Any]]] = []
         after = ""
         prefix = f"{username}:"
-        while True:
-            page = self.state.query(SESSIONS_NAMESPACE, prefix=prefix, after=after, limit=500)
+        page_limit = min(500, max(1, int(limit)))
+        while len(rows) < limit:
+            page = self.state.query(
+                SESSIONS_NAMESPACE, prefix=prefix, after=after, limit=page_limit
+            )
             if not page:
                 break
             for row in page:
                 key = str(row.get("key") or "")
                 if key:
                     rows.append((key, {k: v for k, v in row.items() if k != "key"}))
+                    if len(rows) >= limit:
+                        break
             after = str(page[-1].get("key", after))
-            if len(page) < 500:
+            if len(page) < page_limit:
                 break
         return rows
 
@@ -1467,6 +1489,30 @@ class AccessControlService:
                 current_version is not None and version != current_version
             ):
                 self.state.delete(SESSIONS_NAMESPACE, key)
+
+    def _cap_user_sessions(self, username: str, *, protected_jti: str) -> int:
+        """Keep at most MAX_SESSIONS_PER_USER live rows, never evicting the new login."""
+        rows = self._user_session_rows(username)
+        if len(rows) <= MAX_SESSIONS_PER_USER:
+            return 0
+        ordered = sorted(
+            rows,
+            key=lambda pair: (
+                int(pair[1].get("expires_at") or 0),
+                pair[0],
+            ),
+        )
+        excess = len(rows) - MAX_SESSIONS_PER_USER
+        removed = 0
+        for key, record in ordered:
+            if excess <= 0:
+                break
+            if str(record.get("id") or "") == protected_jti:
+                continue
+            if self.state.delete(SESSIONS_NAMESPACE, key):
+                removed += 1
+                excess -= 1
+        return removed
 
     def _live_session_rows(
         self,
@@ -1528,6 +1574,7 @@ class AccessControlService:
         *,
         username: str | None = None,
         limit: int = 50,
+        cursor: str | None = None,
         current_token: object | None = None,
         now: float | None = None,
     ) -> dict[str, Any]:
@@ -1536,12 +1583,25 @@ class AccessControlService:
             raise ValidationError(
                 f"limit must be between 1 and {MAX_SESSIONS_PAGE}", code="invalid_limit"
             )
+        cursor_value: tuple[int, str] | None = None
+        if cursor is not None and cursor != "":
+            parts = str(cursor).split(":", 1) if isinstance(cursor, str) else []
+            if (
+                len(parts) != 2
+                or not parts[0].isdigit()
+                or len(parts[0]) > 12
+                or not re.fullmatch(r"[a-f0-9]{24}", parts[1])
+            ):
+                raise ValidationError(
+                    "cursor is not valid for the session list", code="invalid_cursor"
+                )
+            cursor_value = (int(parts[0]), parts[1])
         now_epoch = int(time.time() if now is None else now)
         normalized: str | None = None
         if username is not None and str(username).strip():
             normalized = _normalize_username(username)
             if self._get_user(normalized) is None:
-                return {"items": [], "total": 0, "limit": limit}
+                return {"items": [], "total": 0, "limit": limit, "next_cursor": None}
         rows = self._live_session_rows(now_epoch=now_epoch, username=normalized)
         current_jti = ""
         if current_token is not None:
@@ -1568,7 +1628,20 @@ class AccessControlService:
             )
         items.sort(key=lambda item: (-int(item["expires_at"]), item["id"]))
         total = len(items)
-        return {"items": items[:limit], "total": total, "limit": limit}
+        if cursor_value is not None:
+            cursor_key = (-cursor_value[0], cursor_value[1])
+            items = [
+                item
+                for item in items
+                if (-int(item["expires_at"]), str(item["id"])) > cursor_key
+            ]
+        page = items[:limit]
+        next_cursor = (
+            f"{int(page[-1]['expires_at'])}:{page[-1]['id']}"
+            if len(items) > limit and page
+            else None
+        )
+        return {"items": page, "total": total, "limit": limit, "next_cursor": next_cursor}
 
     def revoke_session(
         self,
@@ -1598,7 +1671,15 @@ class AccessControlService:
                 resource_id=session_id,
             )
             self._assert_actor_covers_target(actor, self._principal_from_user(user))
-        if not self.state.delete(SESSIONS_NAMESPACE, key):
+
+        def recheck_target(_session: dict[str, Any]) -> None:
+            if actor.username == session_owner:
+                return
+            latest_user = self._get_user(session_owner)
+            if latest_user is not None:
+                self._assert_actor_covers_target(actor, self._principal_from_user(latest_user))
+
+        if not self.state.delete(SESSIONS_NAMESPACE, key, guard=recheck_target):
             raise NotFoundError("Session not found", code="session_not_found")
         self.audit.append(
             actor=actor.id,
@@ -1645,6 +1726,7 @@ class AccessControlService:
             normalized, int(user.get("session_version") or 1), now=current
         )
         self._store_session(payload, user_agent=user_agent, client_host=client_host)
+        self._cap_user_sessions(normalized, protected_jti=str(payload["jti"]))
         login_at = utc_now_iso(current)
 
         def record_login(old: dict[str, Any]) -> dict[str, Any]:
@@ -1664,6 +1746,7 @@ class AccessControlService:
             "username": normalized,
             "display_name": str((fresh or user).get("display_name") or normalized),
             "session_id": payload["jti"],
+            "must_change_password": bool((fresh or user).get("must_change_password")),
         }
 
     def verify_session(self, token: object, *, now: float | None = None) -> Principal | None:
@@ -1904,19 +1987,28 @@ class AccessControlService:
         existing = self._custom_roles().get(role_id)
         if existing is None:
             raise NotFoundError("Role not found", code="role_not_found")
-        for raw in self.state.records(USERS_NAMESPACE):
-            if not isinstance(raw, dict):
-                continue
-            if any(
-                isinstance(binding, dict) and binding.get("role_id") == role_id
-                for binding in raw.get("bindings") or []
-            ):
-                raise ConflictError(
-                    "Role is still assigned to a user; reassign those users first",
-                    code="role_in_use",
-                    details={"role_id": role_id},
+        for permission in existing["permissions"]:
+            if not self.can(actor, permission):
+                raise ForbiddenError(
+                    "The role carries permissions beyond your authority",
+                    code="target_out_of_scope",
                 )
-        if not self.state.delete(ROLES_NAMESPACE, role_id):
+
+        def ensure_unassigned(_role: dict[str, Any]) -> None:
+            for raw in self.state.records(USERS_NAMESPACE):
+                if not isinstance(raw, dict):
+                    continue
+                if any(
+                    isinstance(binding, dict) and binding.get("role_id") == role_id
+                    for binding in raw.get("bindings") or []
+                ):
+                    raise ConflictError(
+                        "Role is still assigned to a user; reassign those users first",
+                        code="role_in_use",
+                        details={"role_id": role_id},
+                    )
+
+        if not self.state.delete(ROLES_NAMESPACE, role_id, guard=ensure_unassigned):
             raise NotFoundError("Role not found", code="role_not_found")
         self.audit.append(
             actor=actor.id,
@@ -1961,6 +2053,7 @@ __all__ = [
     "DEFAULT_PASSWORD_ITERATIONS",
     "ENTERPRISE_TOKEN_PREFIX",
     "EnterpriseSessionSigner",
+    "MAX_SESSIONS_PER_USER",
     "PERMISSIONS",
     "PERMISSION_BY_CODE",
     "PERMISSION_CODES",

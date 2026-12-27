@@ -127,6 +127,22 @@ def test_delete_is_namespace_scoped_version_guarded_and_idempotent(tmp_path):
     assert state.get("beta", "same-key") == {"value": "beta"}
     assert state.delete("alpha", "same-key") is False
 
+    # A predicate guard runs against the current row inside the delete
+    # transaction; raising rejects deletion without changing the record.
+    state.mutate("alpha", "guarded", lambda _old: {"state": "draft"})
+
+    def reject_guarded(current):
+        assert current == {"state": "draft"}
+        raise RuntimeError("guarded rows cannot be deleted")
+
+    with pytest.raises(RuntimeError):
+        state.delete("alpha", "guarded", guard=reject_guarded)
+    assert state.get("alpha", "guarded") == {"state": "draft"}
+    seen = []
+    assert state.delete("alpha", "guarded", guard=lambda current: seen.append(current)) is True
+    assert seen == [{"state": "draft"}]
+    assert state.get("alpha", "guarded") is None
+
     # An unversioned delete removes only the exact namespace/key pair.
     assert state.delete("beta", "same-key") is True
     assert state.records("alpha") == []

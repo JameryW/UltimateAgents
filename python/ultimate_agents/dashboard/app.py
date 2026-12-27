@@ -218,11 +218,7 @@ async def _read_bounded_body(request: Request, max_bytes: int) -> bytes:
 def _cors_origins_from_env() -> list[str]:
     """Explicit allowed origins only; never synthesize a wildcard default."""
     raw = os.environ.get("UC_CORS_ORIGINS", "")
-    return [
-        origin.strip()
-        for origin in raw.split(",")
-        if origin.strip() and origin.strip() != "*"
-    ]
+    return [origin.strip() for origin in raw.split(",") if origin.strip() and origin.strip() != "*"]
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -621,9 +617,7 @@ class DashboardApp:
         if getattr(request.state, "enterprise_principal", None) is not None:
             return None
 
-        if self._credential_valid(
-            self._presented_token(request)
-        ):
+        if self._credential_valid(self._presented_token(request)):
             return None
 
         return JSONResponse(
@@ -768,9 +762,48 @@ class DashboardApp:
                     if services is not None:
                         principal = await asyncio.to_thread(services.access.verify_session, token)
                 except Exception:
-                    logger.warning("Enterprise access guard could not verify session", exc_info=True)
+                    logger.warning(
+                        "Enterprise access guard could not verify session", exc_info=True
+                    )
                 if principal is not None:
                     request.state.enterprise_principal = principal
+                    if principal.must_change_password and not (
+                        (request.method, request.url.path)
+                        in {
+                            ("GET", "/dashboard/api/enterprise/me"),
+                            (
+                                "POST",
+                                "/dashboard/api/enterprise/access/me/password",
+                            ),
+                            ("GET", "/dashboard/api/auth/status"),
+                            ("POST", "/dashboard/api/auth/logout"),
+                        }
+                    ):
+                        await asyncio.to_thread(
+                            services.audit.safe_append,
+                            actor=principal.id,
+                            action="auth.password_change.required",
+                            outcome="denied",
+                            resource_type="route",
+                            resource_id=request.url.path[:160],
+                            details={
+                                "method": request.method,
+                                "reason": "temporary_password_change_required",
+                            },
+                        )
+                        return JSONResponse(
+                            {
+                                "error": {
+                                    "code": "password_change_required",
+                                    "message": (
+                                        "A new password must be set before using this endpoint"
+                                    ),
+                                    "required_action": "change_password",
+                                }
+                            },
+                            status_code=403,
+                            headers=_no_store_headers,
+                        )
                     policy = resolve_route_policy(request.method, request.url.path)
                     if policy.disposition == "deny":
                         await asyncio.to_thread(
@@ -979,6 +1012,7 @@ class DashboardApp:
                     "expires_at": enterprise_session["expires_at"],
                     "gateway_access_token": None,
                     "auth_mode": "rbac",
+                    "must_change_password": bool(enterprise_session.get("must_change_password")),
                 }
                 await asyncio.to_thread(
                     enterprise.audit.append,
@@ -1127,9 +1161,7 @@ class DashboardApp:
                 try:
                     enterprise = self._get_enterprise_services()
                     if enterprise is not None:
-                        revoked += await asyncio.to_thread(
-                            enterprise.access.logout_session, token
-                        )
+                        revoked += await asyncio.to_thread(enterprise.access.logout_session, token)
                 except Exception:
                     logger.warning("Enterprise logout revocation failed", exc_info=True)
             return JSONResponse({"revoked": revoked}, headers=_no_store_headers)
@@ -1228,9 +1260,7 @@ class DashboardApp:
             if order not in ("key", "recent"):
                 return JSONResponse({"error": "Invalid order"}, status_code=400)
             if before and order != "recent":
-                return JSONResponse(
-                    {"error": "Pagination requires order=recent"}, status_code=400
-                )
+                return JSONResponse({"error": "Pagination requires order=recent"}, status_code=400)
             try:
                 limit = int(request.query_params.get("limit", "100"))
                 if not 1 <= limit <= 1000:
@@ -1260,9 +1290,7 @@ class DashboardApp:
                         )
                         manifests.sort(key=_manifest_sort_key)
                 except CursorNotFoundError:
-                    return JSONResponse(
-                        {"error": "Unknown cursor in this scope"}, status_code=400
-                    )
+                    return JSONResponse({"error": "Unknown cursor in this scope"}, status_code=400)
                 total = await asyncio.to_thread(
                     outbox.total, task_id, subtask_id=subtask_id or None
                 )
@@ -1271,9 +1299,7 @@ class DashboardApp:
             except Exception as e:
                 return _unavailable("Context manifest state unavailable", e)
             next_cursor = (
-                manifests[-1]["key"]
-                if order == "recent" and len(manifests) == limit
-                else None
+                manifests[-1]["key"] if order == "recent" and len(manifests) == limit else None
             )
             return JSONResponse(
                 {
@@ -1313,9 +1339,7 @@ class DashboardApp:
             if order not in ("key", "recent"):
                 return JSONResponse({"error": "Invalid order"}, status_code=400)
             if before and order != "recent":
-                return JSONResponse(
-                    {"error": "Pagination requires order=recent"}, status_code=400
-                )
+                return JSONResponse({"error": "Pagination requires order=recent"}, status_code=400)
             try:
                 limit = int(request.query_params.get("limit", "100"))
                 if not 1 <= limit <= 1000:
@@ -1345,9 +1369,7 @@ class DashboardApp:
                         )
                         decisions.sort(key=_manifest_sort_key)
                 except CursorNotFoundError:
-                    return JSONResponse(
-                        {"error": "Unknown cursor in this scope"}, status_code=400
-                    )
+                    return JSONResponse({"error": "Unknown cursor in this scope"}, status_code=400)
                 total = await asyncio.to_thread(
                     outbox.total, task_id, subtask_id=subtask_id or None
                 )
@@ -1640,9 +1662,7 @@ class DashboardApp:
                     {"error": "Invalid reconciliation or mismatched evidence"}, status_code=400
                 )
             except Exception as e:
-                return _unavailable(
-                    "Remote evidence unavailable; isolation retained", e
-                )
+                return _unavailable("Remote evidence unavailable; isolation retained", e)
 
         @app.get("/dashboard/api/wiring")
         async def wiring_api(request: Request):
@@ -2331,9 +2351,7 @@ class DashboardApp:
             source = "local"
             if self._nats_client is not None:
                 try:
-                    history = await list_event_history(
-                        self._nats_client, limit=500, offset=0
-                    )
+                    history = await list_event_history(self._nats_client, limit=500, offset=0)
                 except EventHistoryUnavailableError:
                     history = None
                 except Exception as exc:

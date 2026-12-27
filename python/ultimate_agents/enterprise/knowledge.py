@@ -646,6 +646,10 @@ class KnowledgeBaseService:
             resource_id=entry["id"],
         )
         can_work = self._can_work(actor, entry["project_id"])
+        if entry.get("archived_at") and not can_work:
+            # Archive is a reader-facing withdrawal. Read-only users must not
+            # recover retracted/superseded content through the history routes.
+            raise NotFoundError("Knowledge entry not found", code="knowledge_entry_not_found")
         published = entry.get("published_version")
         items: list[dict[str, Any]] = []
         for revision in sorted(
@@ -684,6 +688,8 @@ class KnowledgeBaseService:
         )
         if type(version) is not int or version < 1:
             raise ValidationError("version must be a positive integer", code="invalid_version")
+        if entry.get("archived_at") and not self._can_work(actor, entry["project_id"]):
+            raise NotFoundError("Knowledge entry not found", code="knowledge_entry_not_found")
         revision = entry["revisions"].get(str(version))
         if not isinstance(revision, dict):
             raise NotFoundError("Revision not found", code="knowledge_revision_not_found")
@@ -1501,29 +1507,33 @@ class KnowledgeBaseService:
         return self._detail(actor, _valid_entry(updated, entry_id) or existing)
 
     def delete_entry(self, actor: Principal, entry_id: str) -> dict[str, Any]:
-        existing = self._load(entry_id)
-        if existing is None:
-            raise NotFoundError("Knowledge entry not found", code="knowledge_entry_not_found")
+        def ensure_deletable(current: Any) -> dict[str, Any]:
+            entry = _valid_entry(current, entry_id)
+            if entry is None:
+                raise NotFoundError("Knowledge entry not found", code="knowledge_entry_not_found")
+            if (
+                entry.get("published_version")
+                or entry.get("retracted_version")
+                or entry.get("archived_at")
+            ):
+                raise ConflictError(
+                    "Published or archived knowledge cannot be deleted; archive it instead",
+                    code="delete_published_forbidden",
+                )
+            status = str(entry["revisions"][str(entry["latest_version"])].get("status"))
+            if status in ("in_review", "approved"):
+                raise ConflictError(
+                    "Withdraw the pending revision before deleting this entry",
+                    code="revision_pending_review",
+                )
+            return entry
+
+        existing = ensure_deletable(self.state.get(ENTRIES_NAMESPACE, entry_id))
         self._permission_action(actor, "knowledge.write", "knowledge.entry.delete", existing)
-        if (
-            existing.get("published_version")
-            or existing.get("retracted_version")
-            or existing.get("archived_at")
-        ):
-            raise ConflictError(
-                "Published or archived knowledge cannot be deleted; archive it instead",
-                code="delete_published_forbidden",
-            )
-        status = str(existing["revisions"][str(existing["latest_version"])].get("status"))
-        if status in ("in_review", "approved"):
-            raise ConflictError(
-                "Withdraw the pending revision before deleting this entry",
-                code="revision_pending_review",
-            )
-        versioned = self.state.versioned_get(ENTRIES_NAMESPACE, entry_id)
-        if versioned is None or _valid_entry(versioned.data, entry_id) is None:
-            raise NotFoundError("Knowledge entry not found", code="knowledge_entry_not_found")
-        if not self.state.delete(ENTRIES_NAMESPACE, entry_id, expected_version=versioned.version):
+        # Re-run every lifecycle check on the locked current row. A publish,
+        # archive, or pending-review transition between the permission snapshot
+        # and this transaction must reject the delete instead of being erased.
+        if not self.state.delete(ENTRIES_NAMESPACE, entry_id, guard=ensure_deletable):
             raise NotFoundError("Knowledge entry not found", code="knowledge_entry_not_found")
         self.audit.append(
             actor=actor.id,

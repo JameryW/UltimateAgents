@@ -311,6 +311,7 @@ def mount_enterprise_router(
                 ctx.actor,
                 username=request.query_params.get("username") or None,
                 limit=_query_int(request, "limit", 50, 1, 100),
+                cursor=request.query_params.get("cursor") or None,
                 current_token=_request_bearer(request),
             )
 
@@ -584,7 +585,7 @@ def mount_enterprise_router(
     async def knowledge_get_revision(request: Request) -> JSONResponse:
         async def handle(ctx: _Context) -> Any:
             raw_version = _path_text(request, "version")
-            if not raw_version.isdigit():
+            if not raw_version.isascii() or not raw_version.isdigit():
                 raise ValidationError("version must be a positive integer", code="invalid_version")
             return await _call(
                 ctx.services.knowledge.get_revision,

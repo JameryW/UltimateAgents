@@ -251,14 +251,17 @@ class RuntimeState:
         key: str,
         *,
         expected_version: int | None = None,
+        guard: Callable[[dict], None] | None = None,
     ) -> bool:
-        """Delete one runtime record, optionally guarded by its stored version.
+        """Delete one runtime record under an atomic version/predicate guard.
 
         The namespace/key pair is always exact. SQLite uses an immediate write
         transaction and PostgreSQL locks the row before checking the expected
-        version, mirroring :meth:`mutate` so a stale caller cannot remove a
-        record that changed concurrently. Deleting a missing key is a no-op and
-        returns ``False``.
+        version or invoking ``guard``, mirroring :meth:`mutate` so a stale
+        caller cannot remove a record that changed concurrently. ``guard``
+        receives the latest decoded row inside that lock and rejects the
+        deletion by raising (for example a conflict when a draft was just
+        published). Deleting a missing key is a no-op and returns ``False``.
         """
 
         with self._connect() as conn:
@@ -266,16 +269,18 @@ class RuntimeState:
             if not self.url:
                 conn.execute("BEGIN IMMEDIATE")
             params = (namespace, key)
-            if expected_version is not None:
+            if expected_version is not None or guard is not None:
                 row = conn.execute(
-                    f"SELECT version FROM uc_runtime_records WHERE namespace={p} "
+                    f"SELECT data, version FROM uc_runtime_records WHERE namespace={p} "
                     f"AND record_key={p}" + (" FOR UPDATE" if self.url else ""),
                     params,
                 ).fetchone()
                 if row is None:
                     return False
-                if int(row[0]) != expected_version:
+                if expected_version is not None and int(row[1]) != expected_version:
                     raise RecordConflictError("Record version changed; reload before deletion")
+                if guard is not None:
+                    guard(json.loads(row[0]))
             cursor = conn.execute(
                 f"DELETE FROM uc_runtime_records WHERE namespace={p} AND record_key={p}",
                 params,

@@ -17,8 +17,10 @@ export interface LoginSession {
   /** Absolute Unix-seconds deadline for the Gateway capability, when supplied. */
   gatewayExpiresAt: number | null;
   expiresIn: number;
-  expiresAt: number | null;
-  username: string;
+    expiresAt: number | null;
+    username: string;
+    /** Generated temporary credentials must be rotated before other APIs work. */
+    mustChangePassword?: boolean;
 }
 
 export type LoginOutcome =
@@ -191,6 +193,7 @@ export function parseLoginResponse(value: unknown, status: number): LoginOutcome
         expiresIn,
         expiresAt,
         username,
+        ...(root?.must_change_password === true ? { mustChangePassword: true } : {}),
       },
     };
   }

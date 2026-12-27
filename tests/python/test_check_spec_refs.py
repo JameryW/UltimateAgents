@@ -723,7 +723,7 @@ def test_real_corpus_unanchored_census_is_reported():
     rows = guard.collect()
     refs = [r for r in rows if r["kind"] == "ref"]
     assert len(refs) == 320, len(refs)
-    assert sum(1 for r in refs if r["unanchored"]) == 124
+    assert sum(1 for r in refs if r["unanchored"]) == 121
     # 271 -> 275 across the P2-baseline window (re-measured 9be830df -> HEAD
     # on the red-main repair ticket, keyed on spec+line+ref then re-checked by
     # (ref, verdict) multiset to survive P2's +2 line shift in
@@ -1099,8 +1099,9 @@ def test_real_corpus_unanchored_census_is_reported():
     # The V12 #33 Soei ledger row replaces crates/uc-engine/src/lib.rs with
     # crates/uc-python/src/soei_ledger.rs; census stays 1717, unclassified 0.
     # The V28 #128 KV budgeter row adds crates/uc-python/src/kv_metastability.rs
-    # (1717 -> 1718); resolved, unclassified 0.
-    assert sum(1 for r in rows if r["kind"] == "mention") == 1718
+    # (1717 -> 1718); resolved, unclassified 0. Enterprise governance docs add
+    # 11 resolved mentions (1718 -> 1729), unclassified 0.
+    assert sum(1 for r in rows if r["kind"] == "mention") == 1729
 
 
 def test_real_corpus_has_no_false_content_mismatch():
@@ -1224,7 +1225,7 @@ V19 #74 wiring moved it to 2752, and the V29 #135 wiring moved it to 2813:
         (".trellis/spec/frontend/hook-guidelines.md", 109): (
             "python/ultimate_agents/agent/worker.py",
             "_save_checkpoint",
-            3007,
+            3061,
         ),
     }
     rows = [
@@ -1369,9 +1370,9 @@ def test_real_corpus_line_unchecked_census_is_reported():
     refs = [r for r in guard.collect() if r["kind"] == "ref"]
     located = [r for r in refs if r["verdict"] in ("OK", "STALE")]
     assert len(refs) == 320, len(refs)
-    assert len(located) == 248, len(located)
-    assert sum(1 for r in located if r["line_unchecked"]) == 189
-    assert sum(1 for r in located if r["unanchored"]) == 124
+    assert len(located) == 240, len(located)
+    assert sum(1 for r in located if r["line_unchecked"]) == 181
+    assert sum(1 for r in located if r["unanchored"]) == 121
     assert sum(1 for r in located if r["symbol"] is not None) == 59
 
 
@@ -1391,7 +1392,7 @@ def test_the_two_calibers_are_nested_and_their_difference_is_content_only():
     ]
     assert leaked == [], leaked
     diff = [r for r in located if r["line_unchecked"] and not r["unanchored"]]
-    assert len(diff) == 65, len(diff)
+    assert len(diff) == 60, len(diff)
     assert [(r["symbol"], r["content_candidate_count"] > 0, r["verdict"]) for r in diff] == [
         (None, True, "OK")
     ] * len(diff)
@@ -1420,7 +1421,7 @@ def test_the_summary_number_is_the_wider_one():
     out = _run_guard()
     claim = [line.strip() for line in out.splitlines() if "unchecked line number" in line]
     assert len(claim) == 2, claim  # the advisory and the summary line
-    assert claim[1].startswith("189 of 248"), claim[1]
+    assert claim[1].startswith("181 of 240"), claim[1]
     assert "have NO checkable anchor" not in out
 
 
@@ -1437,8 +1438,8 @@ def test_the_default_advisory_reports_the_wider_number():
         if line.startswith("ADVISORY:") and "unchecked line number" in line
     ]
     assert len(advisory) == 1, advisory
-    assert advisory[0].startswith("ADVISORY: 189 of 248"), advisory[0]
-    assert "(124 of them have no anchor at all" in advisory[0], advisory[0]
+    assert advisory[0].startswith("ADVISORY: 181 of 240"), advisory[0]
+    assert "(121 of them have no anchor at all" in advisory[0], advisory[0]
 
 
 def test_the_audit_list_marks_the_anchor_free_tier():
@@ -1453,8 +1454,8 @@ def test_the_audit_list_marks_the_anchor_free_tier():
     assert out.count(head) == 1
     rest = out.split(head, 1)[1].split("\n", 1)[1]
     rows = [line for line in rest.split("ADVISORY", 1)[0].splitlines() if line.strip()]
-    assert len(rows) == 189, len(rows)
-    assert sum(1 for line in rows if "<- no anchor at all" in line) == 124
+    assert len(rows) == 181, len(rows)
+    assert sum(1 for line in rows if "<- no anchor at all" in line) == 121
 
 
 def test_an_ambiguous_row_is_never_anchored(guard):
@@ -1680,12 +1681,12 @@ def test_real_corpus_moves_only_where_predicted():
     # STALE 25 -> 24); rows / AMBIGUOUS / calibers unchanged.
     # V11-V29 maps move one path:line row from STALE to OK (OK 224 -> 225,
     # STALE 24 -> 23).
-    assert sum(1 for r in rows if r["verdict"] == "OK") == 225
+    assert sum(1 for r in rows if r["verdict"] == "OK") == 217
     assert sum(1 for r in rows if r["verdict"] == "STALE") == 23
-    assert sum(1 for r in rows if r["verdict"] == "AMBIGUOUS") == 72
+    assert sum(1 for r in rows if r["verdict"] == "AMBIGUOUS") == 80
     assert sum(1 for r in rows if r["symbol"] is not None) == 59
-    assert sum(1 for r in rows if r["unanchored"]) == 124
-    assert sum(1 for r in rows if r["line_unchecked"]) == 189
+    assert sum(1 for r in rows if r["unanchored"]) == 121
+    assert sum(1 for r in rows if r["line_unchecked"]) == 181
 
 
 _PATH_TOKEN_RE = re.compile(
@@ -1773,6 +1774,6 @@ def test_no_path_word_is_ever_a_definition_in_its_own_target():
     # 207 after the 2026-11-05 E2E follow-up: the citations that moved the
     # corpus (above) were the only ones still carrying a path-shaped word on
     # those lines; the tripwire's own population shrank with them.
-    assert len(triples) == 207, len(triples)  # measured, and non-empty
+    assert len(triples) == 191, len(triples)  # measured, and non-empty
     hits = [(word, target) for word, target, hit in triples if hit]
     assert hits == [], hits

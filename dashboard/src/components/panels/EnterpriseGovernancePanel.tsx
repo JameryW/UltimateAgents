@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { enterpriseApi, enterpriseErrorMessage, type EnterpriseMe } from "@/lib/enterpriseApi";
-import { storeSession } from "@/lib/authStorage";
+import { notifyAuthSessionUpdated, storeSession } from "@/lib/authStorage";
 import { EnterpriseAccessPanel } from "@/components/panels/EnterpriseAccessPanel";
 import { EnterpriseKnowledgePanel } from "@/components/panels/EnterpriseKnowledgePanel";
 import "../../styles/enterpriseConsole.css";
@@ -28,6 +28,7 @@ export function EnterpriseGovernancePanel() {
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordError, setPasswordError] = useState("");
   const [passwordNotice, setPasswordNotice] = useState("");
+  const passwordForced = Boolean(me?.principal.must_change_password);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -64,6 +65,7 @@ export function EnterpriseGovernancePanel() {
       return;
     }
     setPasswordBusy(true);
+    const rotatedForcedPassword = passwordForced;
     try {
       const rotated = await enterpriseApi.changeOwnPassword({
         current_password: currentPassword,
@@ -78,11 +80,21 @@ export function EnterpriseGovernancePanel() {
         rotated.expires_at * 1000,
         null,
       );
+      notifyAuthSessionUpdated({
+        expiresAtMs: rotated.expires_at * 1000,
+        expiresIn: rotated.expires_in,
+      });
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
       setPasswordOpen(false);
-      setPasswordNotice("密码已更新，旧会话已全部失效；当前浏览器已切换到新的 RBAC 会话。");
+      setMe((current) => current ? {
+        ...current,
+        principal: { ...current.principal, must_change_password: false },
+      } : current);
+      setPasswordNotice(rotatedForcedPassword
+        ? "临时密码已更换，全部旧会话已失效；治理权限现已开放，当前浏览器使用新的 RBAC 会话。"
+        : "密码已更新，旧会话已全部失效；当前浏览器已切换到新的 RBAC 会话。");
     } catch (reason) {
       setPasswordError(enterpriseErrorMessage(reason) || "密码更新失败");
     } finally {
@@ -154,7 +166,7 @@ export function EnterpriseGovernancePanel() {
           <div className="ent-identity-meta">
             <span><b>{principal.permissions.length}</b> 项授权</span>
             <div className="ent-identity-actions">
-              {me.auth_mode === "rbac" ? (
+              {me.auth_mode === "rbac" && !passwordForced ? (
                 <button type="button" className="ent-link-btn" onClick={() => { setPasswordOpen((open) => !open); setPasswordError(""); setPasswordNotice(""); }} aria-expanded={passwordOpen}>修改密码</button>
               ) : null}
               <button type="button" className="ent-icon-btn" onClick={refreshIdentity} title="刷新身份与权限" aria-label="刷新身份与权限">↻</button>
@@ -164,22 +176,22 @@ export function EnterpriseGovernancePanel() {
       </header>
 
       {passwordNotice ? <div className="ent-banner ent-banner-ok" role="status">{passwordNotice}</div> : null}
-      {passwordOpen && me.auth_mode === "rbac" ? (
-        <form className="ent-editor ent-password-editor" onSubmit={(event) => void changeOwnPassword(event)} aria-label="修改我的密码">
+      {me.auth_mode === "rbac" && (passwordOpen || passwordForced) ? (
+        <form className={`ent-editor ent-password-editor${passwordForced ? " is-forced" : ""}`} onSubmit={(event) => void changeOwnPassword(event)} aria-label={passwordForced ? "首次登录必须修改临时密码" : "修改我的密码"}>
           <div className="ent-editor-head">
-            <div><span className="ent-editor-kicker">SELF-SERVICE CREDENTIAL</span><h3>修改我的密码</h3></div>
-            <button type="button" className="ent-icon-btn" onClick={() => setPasswordOpen(false)} aria-label="关闭修改密码">×</button>
+            <div><span className="ent-editor-kicker">{passwordForced ? "PASSWORD CHANGE REQUIRED" : "SELF-SERVICE CREDENTIAL"}</span><h3>{passwordForced ? "首次登录：请先设置自己的密码" : "修改我的密码"}</h3></div>
+            {!passwordForced ? <button type="button" className="ent-icon-btn" onClick={() => setPasswordOpen(false)} aria-label="关闭修改密码">×</button> : null}
           </div>
-          <p className="ent-field-hint">至少 12 个字符，包含大写、小写、数字、符号中的至少三类，且不能包含用户名。更新成功后所有旧会话立即失效，当前浏览器自动换用新会话。</p>
+          <p className="ent-field-hint">{passwordForced ? "管理员交付的初始/临时密码仅用于首次登录。完成改密前只能访问本页面与退出登录，其他治理 API 均返回 403。 " : ""}至少 12 个字符，包含大写、小写、数字、符号中的至少三类，且不能包含用户名。更新成功后所有旧会话立即失效，当前浏览器自动换用新会话。</p>
           <div className="ent-form-grid">
-            <label className="ent-field"><span>当前密码</span><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
+            <label className="ent-field"><span>{passwordForced ? "临时密码" : "当前密码"}</span><input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required autoFocus={passwordForced} /></label>
             <label className="ent-field"><span>新密码</span><input type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required minLength={12} maxLength={256} /></label>
             <label className="ent-field"><span>确认新密码</span><input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required minLength={12} maxLength={256} /></label>
           </div>
           {passwordError ? <p className="ent-form-error" role="alert">{passwordError}</p> : null}
           <div className="ent-editor-actions">
-            <button type="submit" className="ent-btn ent-btn-primary" disabled={passwordBusy}>{passwordBusy ? "更新中…" : "更新密码并轮换会话"}</button>
-            <button type="button" className="ent-btn ent-btn-ghost" onClick={() => { setPasswordOpen(false); setPasswordError(""); }}>取消</button>
+            <button type="submit" className="ent-btn ent-btn-primary" disabled={passwordBusy}>{passwordBusy ? "更新中…" : passwordForced ? "设置新密码并继续" : "更新密码并轮换会话"}</button>
+            {!passwordForced ? <button type="button" className="ent-btn ent-btn-ghost" onClick={() => { setPasswordOpen(false); setPasswordError(""); }}>取消</button> : null}
           </div>
         </form>
       ) : null}
@@ -192,7 +204,12 @@ export function EnterpriseGovernancePanel() {
         </p>
       ) : null}
 
-      {availableTabs.length > 0 ? (
+      {passwordForced ? (
+        <div className="ent-state-card ent-password-gate" role="status">
+          <strong>请先完成临时密码更换</strong>
+          <p>在设置自己的密码之前，治理数据、检索、审计与写操作均被服务端拦截，避免临时密码长期留存。退出后可稍后使用临时密码继续完成此步骤。</p>
+        </div>
+      ) : availableTabs.length > 0 ? (
         <>
           <div className="ent-tabs" role="tablist" aria-label="企业治理视图" onKeyDown={(event) => {
             if (event.key === "ArrowRight") { event.preventDefault(); selectAdjacentTab(1); }

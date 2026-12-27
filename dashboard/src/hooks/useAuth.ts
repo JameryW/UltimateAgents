@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import {
+  AUTH_SESSION_UPDATED_EVENT,
   clearStoredSession,
   getGatewayToken,
   getStoredGatewayExpiry,
@@ -8,6 +9,7 @@ import {
   isDirectorySessionToken,
   storeGatewayCapability,
   storeSession,
+  type AuthSessionUpdatedDetail,
 } from "@/lib/authStorage";
 import {
   AUTH_LOGIN_TIMEOUT_MS,
@@ -213,6 +215,27 @@ export function useAuth(): AuthState {
   }, [endSession]);
 
   // Expire the browser session at the deadline instead of waiting for a reload.
+  // A directory user rotating their password receives a fresh generation-bound
+  // bearer; consume the same-tab notification so this hook replaces its token
+  // and expiry timer instead of logging out at the old deadline.
+  useEffect(() => {
+    const handleSessionUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<AuthSessionUpdatedDetail>).detail;
+      const stored = getStoredToken();
+      if (!stored) return;
+      setToken(stored);
+      setExpiresAt(getStoredSessionExpiry(stored));
+      setGatewayExpiresAt(getStoredGatewayExpiry());
+      setExpiresIn(typeof detail?.expiresIn === "number" ? detail.expiresIn : null);
+      setStatusError(null);
+      setLoginError(null);
+      setIsChecking(false);
+      setIsAuthenticated(true);
+    };
+    window.addEventListener(AUTH_SESSION_UPDATED_EVENT, handleSessionUpdate);
+    return () => window.removeEventListener(AUTH_SESSION_UPDATED_EVENT, handleSessionUpdate);
+  }, []);
+
   useEffect(() => {
     if (!isAuthenticated || expiresAt === null) return;
     const remaining = expiresAt - Date.now();

@@ -72,9 +72,14 @@ are resolved from the current directory record on each verification.
 session record, so another browser/device remains signed in; the generation is
 not bumped. Individual session revocation is also available to administrators,
 and to a user for their own other devices. Expired or generation-stale records
-are pruned during login/listing. Owner/static logout keeps using the existing
-revocation store. Existing directory tokens issued before the session registry
-was introduced are not accepted after upgrade and require a fresh login.
+are pruned during login/listing. Each account keeps at most **50** active
+registered sessions: further logins evict the oldest-expiring rows (never the
+new login), while logout frees a slot. Listing is newest-expiring first with an
+opaque `expires_at:id` cursor and bounded pages; the access UI loads all
+pages on demand instead of hiding sessions beyond the first 100. Owner/static
+logout keeps using the existing revocation store. Existing directory tokens
+issued before the session registry was introduced are not accepted after
+upgrade and require a fresh login.
 
 > Boundary: Gateway gRPC-Web still authenticates the shared Gateway capability,
 > not per-user RBAC claims. Directory users therefore cannot operate gRPC-only
@@ -172,14 +177,17 @@ Namespaces:
 | `enterprise_knowledge_entries` | `kb_<12 hex>` | one atomic knowledge entry including its bounded revision map |
 
 Runtime mutation uses `RuntimeState.mutate`, which locks/CAS-guards one record.
-`RuntimeState.delete` was added as the counterpart for exact namespace/key
-deletion with an optional `expected_version` guard (SQLite `BEGIN IMMEDIATE`,
-PostgreSQL row lock). Custom-role deletion and unpublished-draft deletion now
-physically remove their rows instead of leaving tombstones; session logout,
-per-device revocation and expired-session pruning use it too. Knowledge draft
-deletion re-checks the status and deletes with the version it validated, so a
-concurrent edit/status transition raises a conflict instead of deleting newer
-work. Legacy tombstones remain readable as absent for migration tolerance.
+`RuntimeState.delete` is the counterpart for exact namespace/key deletion with
+optional `expected_version` and a predicate `guard` evaluated on the locked
+row (SQLite `BEGIN IMMEDIATE`, PostgreSQL row lock). Custom-role deletion and
+unpublished-draft deletion physically remove rows; session logout, per-device
+revocation and expired-session pruning use it too. Knowledge draft deletion
+re-checks publication/archive/review state **inside** that guard, so a
+concurrent publish/archive transition raises `delete_published_forbidden`
+instead of deleting published knowledge. Delegated access mutations and role
+deletion re-check target coverage inside their serialized mutations so a
+concurrently promoted target cannot be taken over from a stale snapshot.
+Legacy tombstones remain readable as absent for migration tolerance.
 Knowledge revisions live inside the entry record so status transition, revision
 creation, review metadata, publishing pointer and denormalised summary update in
 one transaction. The record is bounded by content limits (title 200, summary 600,
@@ -235,7 +243,9 @@ draft / rejected ──────────────▶ draft ───�
   `superseded` and moves `published_version`. Archiving requires a published
   entry and a reason, marks the live revision `retracted`, cancels newer
   unapproved working revisions, clears `published_version`, sets `archived_at`
-  and removes the entry from all retrieval. Restoring returns the retracted
+  and removes the entry from all retrieval. While archived, read-only users
+  receive `knowledge_entry_not_found` for the entry, history list and every
+  revision id; working roles retain history for restore/audit. Restoring returns the retracted
   revision to `published`, rewinds the working pointer to it and leaves older
   cancelled revisions in history; a subsequent edit allocates `max_version + 1`
   so history is never overwritten. Archived entries cannot be edited or
@@ -317,7 +327,9 @@ permission count and an explicit REST-only RBAC notice for directory sessions.
   lifecycle actions (submit, approve/reject with notes, withdraw, publish,
   archive with reason, restore, delete draft), read-only historical revision
   preview, **line-level revision diff** (bounded LCS with added/removed counts,
-  old/new line numbers, collapsed unchanged runs and a large-document fallback),
+  old/new line numbers, collapsed unchanged runs and a large-document fallback
+  that trims common prefix/suffix, shows at most 200 old + 200 new changed lines
+  and reports the omitted count; stale preview requests are aborted),
   and reviewer duties/SOD guidance. All content is rendered as text in
   a `<pre>` block; no `dangerouslySetInnerHTML`.
 * **Focus and scroll ergonomics**: opening a user or role editor scrolls it into
@@ -358,7 +370,11 @@ permission count and an explicit REST-only RBAC notice for directory sessions.
 * Known boundaries (intentional): no external IdP/SAML/OIDC/MFA, no per-user
   Gateway gRPC capability, no WORM/HSM guarantee against a database
   superuser, no full-text/vector enterprise search ranking yet, and login failure
-  limiter remains bounded in-process per client address. These are documented so
+  limiter remains bounded in-process per client address. Access mutations append
+  their compliance audit row in a subsequent RuntimeState transaction rather
+  than one multi-record transaction, so an audit-store failure after a committed
+  mutation can leave an operation unaudited (the API surfaces an error; retries
+  are not idempotent). These are documented so
   the implemented control plane is not mistaken for a complete IAM suite.
 
 ## 9. Verification

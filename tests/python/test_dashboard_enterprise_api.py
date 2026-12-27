@@ -108,6 +108,7 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
         assert viewer["auth_mode"] == "rbac"
         assert viewer["access_token"].startswith("uce1.")
         assert viewer["gateway_access_token"] is None
+        assert viewer["must_change_password"] is True
         token = viewer["access_token"]
         assert (await client.get("/dashboard/api/auth/status", headers=_auth(token))).json()[
             "authenticated"
@@ -115,12 +116,58 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
         viewer_me = await client.get("/dashboard/api/enterprise/me", headers=_auth(token))
         assert viewer_me.status_code == 200
         assert viewer_me.json()["auth_mode"] == "rbac"
+        assert viewer_me.json()["principal"]["must_change_password"] is True
         assert set(viewer_me.json()["principal"]["permissions"]) == {
             "dashboard.read",
             "tasks.read",
             "realtime.read",
             "knowledge.read",
         }
+
+        # A generated temporary credential opens only the identity/password and
+        # logout paths. Every operational or governance API is fail-closed until
+        # the user sets their own password, and each blocked call is audited.
+        for method, path in (
+            ("GET", "/dashboard/api/enterprise/knowledge/overview"),
+            ("GET", "/dashboard/api/tasks"),
+            ("POST", "/dashboard/api/tasks/submit"),
+        ):
+            blocked = await client.request(method, path, headers=_auth(token))
+            assert blocked.status_code == 403, blocked.text
+            assert blocked.json()["error"] == {
+                "code": "password_change_required",
+                "message": "A new password must be set before using this endpoint",
+                "required_action": "change_password",
+            }
+        new_password = "V1ewer-Fresh!Pass-2026"
+        weak_rotation = await client.post(
+            "/dashboard/api/enterprise/access/me/password",
+            json={"current_password": temp, "new_password": "viewer1"},
+            headers=_auth(token),
+        )
+        assert weak_rotation.status_code == 400
+        assert weak_rotation.json()["error"]["code"] == "weak_password"
+        rotated = await client.post(
+            "/dashboard/api/enterprise/access/me/password",
+            json={"current_password": temp, "new_password": new_password},
+            headers=_auth(token),
+        )
+        assert rotated.status_code == 200
+        rotated_body = rotated.json()
+        assert rotated_body["user"]["must_change_password"] is False
+        assert rotated_body["access_token"] != token
+        assert (
+            await client.get("/dashboard/api/enterprise/me", headers=_auth(token))
+        ).status_code == 401
+        token = rotated_body["access_token"]
+        rotated_me = await client.get("/dashboard/api/enterprise/me", headers=_auth(token))
+        assert rotated_me.status_code == 200
+        assert rotated_me.json()["principal"]["must_change_password"] is False
+        old_credential = await client.post(
+            "/dashboard/api/auth/login",
+            json={"username": "viewer1", "password": temp},
+        )
+        assert old_credential.status_code == 401
 
         # Allowed baseline operations and read surfaces.
         for path in (
@@ -177,6 +224,8 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
         assert "access.user.created" in actions
         assert "auth.login" in actions
         assert "access.route.denied" in actions
+        assert "auth.password_change.required" in actions
+        assert "access.user.password_changed" in actions
         assert temp not in audit.text
         assert "pbkdf2_sha256" not in audit.text
         assert "password_hash" not in audit.text
@@ -191,9 +240,9 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
         stale = await client.get("/dashboard/api/enterprise/me", headers=_auth(token))
         assert stale.status_code == 401
         # The password still works for a fresh login after session revocation.
-        again = await _login(client, "viewer1", temp)
+        again = await _login(client, "viewer1", new_password)
         assert again["access_token"] != token
-        sibling = await _login(client, "viewer1", temp)
+        sibling = await _login(client, "viewer1", new_password)
         # Active sessions are individually registered and visible to access
         # readers, never exposing bearer tokens or password material.
         sessions = await client.get(
@@ -253,7 +302,7 @@ async def test_legacy_owner_login_managed_login_and_route_authorization(app):
             headers=_auth(owner["access_token"]),
         )
         assert missing_session.status_code == 404
-        third = await _login(client, "viewer1", temp)
+        third = await _login(client, "viewer1", new_password)
         assert third["access_token"] != again["access_token"]
 
 
@@ -604,14 +653,15 @@ async def test_api_validation_limits_self_service_password_and_error_shapes(app)
             empty_query.status_code == 400
             and empty_query.json()["error"]["code"] == "invalid_query"
         )
-        bad_version = await client.get(
-            "/dashboard/api/enterprise/knowledge/entries/kb_000000000000/revisions/abc",
-            headers=_auth(token),
-        )
-        assert (
-            bad_version.status_code == 400
-            and bad_version.json()["error"]["code"] == "invalid_version"
-        )
+        for bad_raw in ("abc", "²", "٢"):
+            bad_version = await client.get(
+                f"/dashboard/api/enterprise/knowledge/entries/kb_000000000000/revisions/{bad_raw}",
+                headers=_auth(token),
+            )
+            assert (
+                bad_version.status_code == 400
+                and bad_version.json()["error"]["code"] == "invalid_version"
+            )
         missing = await client.get(
             "/dashboard/api/enterprise/knowledge/entries/kb_000000000000", headers=_auth(token)
         )

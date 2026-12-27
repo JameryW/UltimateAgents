@@ -127,6 +127,7 @@ test("enterprise panel exposes both governed tabs and labels RBAC sessions hones
   assert.match(panel, /当前账户没有企业治理权限/);
   assert.match(panel, /enterpriseApi\.changeOwnPassword/);
   assert.match(panel, /storeSession\(\s*rotated\.access_token,\s*"",\s*rotated\.expires_at \* 1000,\s*null,?\s*\)/);
+  assert.match(panel, /notifyAuthSessionUpdated\(\{\s*expiresAtMs: rotated\.expires_at \* 1000,\s*expiresIn: rotated\.expires_in,?\s*\}\)/);
   assert.match(panel, /两次输入的新密码不一致/);
   assert.doesNotMatch(panel, /dangerouslySetInnerHTML/);
 });
@@ -163,6 +164,13 @@ test("access panel implements real user, role and audit management with capabili
   assert.match(accessPanel, /const canRevoke = \(canManage \|\| session\.self\) && !session\.current;/);
   assert.match(accessPanel, /enterpriseApi\.revokeSession\(session\.id\)/);
   assert.match(accessPanel, /session\.user_agent \|\| "未知设备"/);
+  assert.match(accessPanel, /cursor: snapshot\.sessionCursor/);
+  assert.match(accessPanel, /加载更多会话/);
+  assert.match(accessPanel, /snapshot\?\.sessionTotal \?\? sessions\.length/);
+  assert.match(accessPanel, /return projects\.length > 0 \? Array\.from\(new Set\(projects\)\) : \[\];/);
+  assert.match(accessPanel, /请填写 \$\{roleLabel\(role\)\} 的项目作用域；全局绑定请显式填写 \*/);
+  assert.match(accessPanel, /通配符 \* 不能与具体项目混用/);
+  assert.match(accessPanel, /项目作用域必须显式为 \*/);
   assert.match(accessPanel, /const userEditorRef = useRef<HTMLFormElement>\(null\);/);
   assert.match(accessPanel, /editor\.scrollIntoView\(\{ behavior: reduced \? "auto" : "smooth", block: "nearest" \}\)/);
   assert.match(accessPanel, /editor\.querySelector<HTMLInputElement>\("input:not\(\[disabled\]\)"\)\?\.focus\(\{ preventScroll: true \}\)/);
@@ -289,9 +297,84 @@ test("revision diff is bounded for very large documents", () => {
   assert.equal(result.truncated, true);
   assert.equal(result.added, 1000);
   assert.equal(result.removed, 1000);
-  assert.equal(result.lines.length, 2000);
+  assert.equal(result.lines.length, 400);
+  assert.equal(result.omitted, 1600);
   assert.equal(result.lines[0].kind, "remove");
   assert.equal(result.lines.at(-1).kind, "add");
+  assert.equal(compactDiffLines(result.lines, 2).length, 400);
+});
+
+test("forced temporary-password mode gates governance tabs and explains the boundary", () => {
+  assert.match(panel, /const passwordForced = Boolean\(me\?\.principal\.must_change_password\);/);
+  assert.match(panel, /const rotatedForcedPassword = passwordForced;/);
+  assert.match(panel, /me\.auth_mode === "rbac" && \(passwordOpen \|\| passwordForced\)/);
+  assert.match(panel, /PASSWORD CHANGE REQUIRED/);
+  assert.match(panel, /首次登录：请先设置自己的密码/);
+  assert.match(panel, /自动换用新会话与登录被服务端拦截|其他治理 API 均返回 403/);
+  assert.match(panel, /temp_password|设置新密码并继续/);
+  assert.match(panel, /autoFocus=\{passwordForced\}/);
+  assert.match(panel, /!passwordForced \? <button[\s\S]*?aria-label="关闭修改密码"/);
+  assert.match(panel, /!passwordForced \? <button type="button" className="ent-btn ent-btn-ghost"/);
+  assert.match(panel, /principal: \{ \.\.\.current\.principal, must_change_password: false \}/);
+  assert.match(panel, /临时密码已更换，全部旧会话已失效；治理权限现已开放/);
+  assert.match(panel, /ent-password-gate/);
+  assert.match(panel, /请先完成临时密码更换/);
+  assert.match(css, /\.terminal-app \.ent-editor\.ent-password-editor\.is-forced/);
+  assert.match(css, /\.terminal-app \.ent-state-card\.ent-password-gate/);
+  assert.match(api, /must_change_password: boolean;/);
+});
+
+test("large documents trim unchanged context before the bounded fallback", () => {
+  const large = Array.from({ length: 5001 }, (_, index) => `line ${index + 1}`).join("\n");
+  const identical = diffLines(large, large);
+  assert.equal(identical.truncated, false);
+  assert.equal(identical.added, 0);
+  assert.equal(identical.removed, 0);
+  assert.equal(identical.lines.length, 5001);
+  assert.deepEqual(identical.lines[0], {
+    kind: "same",
+    text: "line 1",
+    oldLine: 1,
+    newLine: 1,
+  });
+
+  const edited = diffLines(
+    large,
+    large.replace("line 101", "line changed").replace("line 201", "line also changed"),
+  );
+  assert.equal(edited.truncated, false);
+  assert.equal(edited.added, 2);
+  assert.equal(edited.removed, 2);
+  assert.equal(edited.lines.length, 5003);
+  assert.ok(edited.lines.some((line) => line.kind === "remove" && line.text === "line 101"));
+  assert.ok(edited.lines.some((line) => line.kind === "add" && line.text === "line changed"));
+
+  const stable = Array.from({ length: 5000 }, (_, index) => `stable ${index + 1}`);
+  const oldMiddle = Array.from({ length: 5200 }, (_, index) => `old middle ${index + 1}`);
+  const newMiddle = Array.from({ length: 5200 }, (_, index) => `new middle ${index + 1}`);
+  const bounded = diffLines(
+    [...stable, ...oldMiddle, ...stable].join("\n"),
+    [...stable, ...newMiddle, ...stable].join("\n"),
+  );
+  assert.equal(bounded.truncated, true);
+  assert.equal(bounded.added, 5200);
+  assert.equal(bounded.removed, 5200);
+  assert.equal(bounded.omitted, 10000);
+  assert.equal(bounded.lines.length, 5000 + 200 + 200 + 5000);
+  assert.equal(bounded.lines[0].kind, "same");
+  assert.equal(bounded.lines.at(-1).kind, "same");
+  const rendered = compactDiffLines(bounded.lines, 2);
+  assert.ok(rendered.length < 410, `fallback rows stay bounded: ${rendered.length}`);
+  assert.ok(rendered.some(isDiffGap));
+
+  // Valid backend content (50,000 chars) with one character per line cannot
+  // produce tens of thousands of changed DOM rows.
+  const oneCharOld = Array.from({ length: 24999 }, (_, index) => String.fromCharCode(97 + (index % 26))).join("\n");
+  const oneCharNew = Array.from({ length: 24999 }, (_, index) => String.fromCharCode(65 + (index % 26))).join("\n");
+  const huge = diffLines(oneCharOld, oneCharNew);
+  assert.equal(huge.truncated, true);
+  assert.equal(huge.lines.length, 400);
+  assert.ok(compactDiffLines(huge.lines, 2).length <= 405);
 });
 
 test("knowledge panel exposes review diffs and scroll/focus management hooks", () => {
@@ -304,6 +387,10 @@ test("knowledge panel exposes review diffs and scroll/focus management hooks", (
   assert.match(knowledgePanel, /className="ent-card ent-kb-detail-card"[^>]*aria-labelledby="ent-kb-detail-title"|ref=\{detailRef\} className="ent-card ent-kb-detail-card"/);
   assert.match(knowledgePanel, /window\.matchMedia\("\(max-width: 1180px\)"\)/);
   assert.match(knowledgePanel, /input:not\(\[disabled\]\)"\)\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(knowledgePanel, /getRevision\(entryId, version, controller\.signal\)/);
+  assert.match(knowledgePanel, /requestId !== revisionRequestRef\.current/);
+  assert.match(knowledgePanel, /revisionAbortRef\.current\?\.abort\(\)/);
+  assert.match(knowledgePanel, /disabled=\{detailLoading\}/);
   assert.match(css, /\.terminal-app \.ent-diff-line\.is-add \{[\s\S]*?background: color-mix\(in srgb, var\(--eg-mint\) 11%, transparent\);/);
   assert.match(css, /\.terminal-app \.ent-diff-line\.is-remove \{[\s\S]*?background: var\(--eg-danger-bg\);/);
   assert.match(css, /\.terminal-app \.ent-diff-body \{[\s\S]*?max-height: 360px;[\s\S]*?overflow: auto;/);

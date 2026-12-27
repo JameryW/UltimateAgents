@@ -278,6 +278,15 @@ def test_published_revision_stays_live_while_next_revision_cycles_and_archive_re
     with pytest.raises(EnterpriseError) as gone_for_reader:
         services.knowledge.get_entry(vic, entry_id)
     assert gone_for_reader.value.code == "knowledge_entry_not_found"
+    for hidden_version in (1, 2):
+        with pytest.raises(EnterpriseError) as hidden_revision:
+            services.knowledge.get_revision(vic, entry_id, hidden_version)
+        assert hidden_revision.value.code == "knowledge_entry_not_found"
+    with pytest.raises(EnterpriseError) as hidden_history:
+        services.knowledge.list_revisions(vic, entry_id)
+    assert hidden_history.value.code == "knowledge_entry_not_found"
+    # Working roles keep history for restore/audit while the entry is archived.
+    assert services.knowledge.get_revision(rita, entry_id, 2)["status"] == "retracted"
     history = {
         item["version"]: item
         for item in services.knowledge.list_revisions(alice, entry_id)["items"]
@@ -745,3 +754,38 @@ def test_worker_hook_injects_published_curated_knowledge_for_exact_project(servi
     monkeypatch.setenv("UC_ENTERPRISE_KB_CONTEXT", "0")
     disabled_items, disabled_summary = asyncio.run(worker._knowledge_context_items(subtask))
     assert disabled_items == [] and disabled_summary == {}
+
+
+def test_delete_rechecks_lifecycle_under_the_delete_transaction(services, monkeypatch):
+    alice, _ = _create_user(
+        services, "alice", "knowledge_author", ["atlas"], password="Auth0r-Strong!Pass"
+    )
+    created = services.knowledge.create_entry(
+        alice, project_id="atlas", title="Concurrent draft", content="Draft content."
+    )
+    entry_id = created["entry"]["id"]
+    owner = _owner(services)
+    original_delete = services.state.delete
+    raced = False
+
+    def publish_before_delete(namespace, key, **kwargs):
+        nonlocal raced
+        if namespace == "enterprise_knowledge_entries" and key == entry_id and not raced:
+            raced = True
+            # Simulate another reviewer publishing after delete_entry's initial
+            # permission/lifecycle snapshot but before its delete transaction.
+            services.knowledge.submit_review(owner, entry_id, expected_version=1)
+            services.knowledge.review_revision(
+                owner, entry_id, decision="approve", note="Ready", expected_version=1
+            )
+            services.knowledge.publish_revision(owner, entry_id, expected_version=1)
+        return original_delete(namespace, key, **kwargs)
+
+    monkeypatch.setattr(services.state, "delete", publish_before_delete)
+    with pytest.raises(EnterpriseError) as blocked:
+        services.knowledge.delete_entry(alice, entry_id)
+    assert raced is True
+    assert blocked.value.code == "delete_published_forbidden"
+    still_there = services.knowledge.get_entry(owner, entry_id)
+    assert still_there["entry"]["status"] == "published"
+    assert still_there["entry"]["published_version"] == 1

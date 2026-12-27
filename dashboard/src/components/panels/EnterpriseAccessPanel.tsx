@@ -18,6 +18,8 @@ interface AccessSnapshot {
   users: EnterpriseUser[];
   userCursor: string | null;
   sessions: EnterpriseSession[];
+  sessionTotal: number;
+  sessionCursor: string | null;
   audit: EnterpriseAuditPage;
 }
 
@@ -102,7 +104,9 @@ function projectsFromText(value: string): string[] {
     .split(/[,\s]+/)
     .map((item) => item.trim().toLowerCase())
     .filter(Boolean);
-  return projects.length > 0 ? Array.from(new Set(projects)) : ["*"];
+  // Blank means "not specified", never an implicit global grant. A wildcard
+  // must be typed as the literal `*` and is validated per role below.
+  return projects.length > 0 ? Array.from(new Set(projects)) : [];
 }
 
 export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
@@ -146,7 +150,7 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
       Promise<EnterpriseAccessOverview>,
       Promise<{ items: EnterpriseRole[]; permissions: PermissionDefinition[] }>,
       Promise<{ items: EnterpriseUser[]; next_cursor: string | null; limit: number }>,
-      Promise<{ items: EnterpriseSession[]; total: number; limit: number }>,
+      Promise<{ items: EnterpriseSession[]; total: number; limit: number; next_cursor: string | null }>,
       Promise<EnterpriseAuditPage | null>,
     ] = [
       enterpriseApi.accessOverview(controller.signal),
@@ -167,6 +171,8 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
           users: users.items,
           userCursor: users.next_cursor,
           sessions: sessions.items,
+          sessionTotal: sessions.total,
+          sessionCursor: sessions.next_cursor,
           audit: audit ?? { items: [], next_cursor: null, scanned: 0, truncated_scan: false },
         });
         setError("");
@@ -251,6 +257,31 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
     }
   };
 
+  const loadMoreSessions = async () => {
+    if (!snapshot?.sessionCursor) return;
+    setBusyUser("__sessions__");
+    try {
+      const page = await enterpriseApi.listSessions({
+        limit: 100,
+        cursor: snapshot.sessionCursor,
+      });
+      setSnapshot((current) => {
+        if (!current) return current;
+        const known = new Set(current.sessions.map((session) => session.id));
+        return {
+          ...current,
+          sessions: [...current.sessions, ...page.items.filter((session) => !known.has(session.id))],
+          sessionTotal: page.total,
+          sessionCursor: page.next_cursor,
+        };
+      });
+    } catch (reason) {
+      setActionError(enterpriseErrorMessage(reason));
+    } finally {
+      setBusyUser("");
+    }
+  };
+
   const loadMoreAudit = async () => {
     if (!snapshot?.audit.next_cursor) return;
     setBusyUser("__audit__");
@@ -298,9 +329,28 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
     event.preventDefault();
     if (!userDraft || saving) return;
     setFormError("");
-    const bindings = Object.entries(userDraft.bindings)
-      .filter(([roleId]) => Boolean(roleMap.get(roleId)?.assignable))
-      .map(([roleId, projects]) => ({ role_id: roleId, projects: projectsFromText(projects) }));
+    const bindings: Array<{ role_id: string; projects: string[] }> = [];
+    for (const [roleId, rawProjects] of Object.entries(userDraft.bindings)) {
+      const role = roleMap.get(roleId);
+      if (!role?.assignable) continue;
+      const projects = projectsFromText(rawProjects);
+      if (projects.length === 0) {
+        setFormError(`请填写 ${roleLabel(role)} 的项目作用域；全局绑定请显式填写 *`);
+        return;
+      }
+      if (projects.includes("*") && projects.length > 1) {
+        setFormError(`${roleLabel(role)} 的通配符 * 不能与具体项目混用`);
+        return;
+      }
+      const requiresGlobal = role.permissions.some(
+        (permission) => !permission.startsWith("knowledge.") && permission !== "dashboard.read",
+      );
+      if (requiresGlobal && (projects.length !== 1 || projects[0] !== "*")) {
+        setFormError(`${roleLabel(role)} 含系统级权限，项目作用域必须显式为 *`);
+        return;
+      }
+      bindings.push({ role_id: roleId, projects });
+    }
     const isSelf = userDraft.mode === "edit" && userDraft.username === principal.username;
     setSaving(true);
     try {
@@ -475,7 +525,7 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
         <div className="ent-secret" role="status" tabIndex={-1} ref={secretRef}>
           <div>
             <strong>{secret.title}</strong>
-            <p>仅为 <b>@{secret.username}</b> 显示这一次，关闭后无法再次查看；请通过安全渠道交付，并要求用户登录后自行修改。</p>
+            <p>仅为 <b>@{secret.username}</b> 显示这一次，关闭后无法再次查看；请通过安全渠道交付，用户首次登录必须立即修改此临时密码。</p>
             <code>{secret.password}</code>
           </div>
           <div className="ent-secret-actions">
@@ -503,7 +553,7 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
             <label className="ent-field"><span>显示名</span><input value={userDraft.display_name} onChange={(event) => setUserDraft({ ...userDraft, display_name: event.target.value })} placeholder="名称" maxLength={120} /></label>
             <label className="ent-field"><span>邮箱（可选）</span><input type="email" value={userDraft.email} onChange={(event) => setUserDraft({ ...userDraft, email: event.target.value })} placeholder="name@company.example" maxLength={254} /></label>
             {userDraft.mode === "create" ? (
-              <label className="ent-field"><span>初始密码（可选）</span><input type="password" value={userDraft.password} onChange={(event) => setUserDraft({ ...userDraft, password: event.target.value })} placeholder="留空则自动生成一次性强密码" autoComplete="new-password" /></label>
+              <label className="ent-field"><span>初始密码（可选）</span><input type="password" value={userDraft.password} onChange={(event) => setUserDraft({ ...userDraft, password: event.target.value })} placeholder="留空则生成临时强密码（首次登录必须修改）" autoComplete="new-password" /></label>
             ) : null}
             {userDraft.mode === "edit" && userDraft.username !== principal.username ? (
               <label className="ent-check ent-active-check"><input type="checkbox" checked={userDraft.active} onChange={(event) => setUserDraft({ ...userDraft, active: event.target.checked })} /><span>账户启用（取消勾选将立即停用并撤销所有会话）</span></label>
@@ -620,7 +670,7 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
 
       <section className="ent-card" aria-labelledby="ent-sessions-title">
         <div className="ent-card-head">
-          <div><span className="ent-card-kicker">ACTIVE SESSIONS · 设备会话</span><h3 id="ent-sessions-title">已注册的目录用户会话 <small>{sessions.length}</small></h3></div>
+          <div><span className="ent-card-kicker">ACTIVE SESSIONS · 设备会话</span><h3 id="ent-sessions-title">已注册的目录用户会话 <small>{snapshot?.sessionTotal ?? sessions.length}</small></h3></div>
           <button type="button" className="ent-btn ent-btn-ghost ent-btn-small" onClick={() => refresh()} disabled={loading}>{loading ? "刷新中…" : "刷新会话"}</button>
         </div>
         <p className="ent-field-hint">每个目录登录都会注册独立会话；退出只撤销当前设备。管理员可撤销单个设备，无需重置密码或影响其他会话。环境 owner 的会话由既有 ucs1 / ugw1 机制管理，不在此表。</p>
@@ -644,6 +694,7 @@ export function EnterpriseAccessPanel({ me }: { me: EnterpriseMe }) {
             </tbody>
           </table>
         </div>
+        {snapshot?.sessionCursor ? <button type="button" className="ent-more-btn" disabled={busyUser === "__sessions__"} onClick={() => void loadMoreSessions()}>{busyUser === "__sessions__" ? "加载中…" : "加载更多会话"}</button> : null}
       </section>
 
       <section className="ent-card" aria-labelledby="ent-roles-title">

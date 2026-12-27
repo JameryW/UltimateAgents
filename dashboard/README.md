@@ -257,6 +257,10 @@ changes against `/dashboard/api/enterprise/*`.
 
 ![Enterprise knowledge management in the light theme](../docs/screenshots/enterprise-console-knowledge-light.png)
 
+![Registered per-device directory sessions with current-browser badge and single-device revoke](../docs/screenshots/enterprise-console-sessions-dark.png)
+
+![Version history with bounded line-level revision diff between published v2 and superseded v1](../docs/screenshots/enterprise-console-revision-diff.png)
+
 - **Access control** (`EnterpriseAccessPanel.tsx`): active/disabled user stats,
   search/status filters, create/edit directory users with per-role project
   scopes, one-time temporary password panel, reset password, revoke sessions,

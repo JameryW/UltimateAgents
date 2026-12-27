@@ -437,6 +437,30 @@
   color: var(--eg-danger);
 }
 
+.terminal-app .ent-editor.ent-password-editor.is-forced {
+  max-width: 900px;
+  border-color: var(--eg-amber-line);
+  background:
+    radial-gradient(ellipse at 0% 0%, color-mix(in srgb, var(--eg-amber) 15%, transparent), transparent 55%),
+    var(--eg-card-2);
+}
+
+.terminal-app .ent-editor.ent-password-editor.is-forced .ent-editor-kicker {
+  color: var(--eg-amber);
+}
+
+.terminal-app .ent-state-card.ent-password-gate {
+  max-width: none;
+  border-color: var(--eg-amber-line);
+  background:
+    radial-gradient(ellipse at 0% 0%, color-mix(in srgb, var(--eg-amber) 10%, transparent), transparent 55%),
+    var(--eg-card);
+}
+
+.terminal-app .ent-state-card.ent-password-gate > strong {
+  color: var(--eg-amber);
+}
+
 .terminal-app .ent-inline-state {
   display: flex;
   align-items: center;
