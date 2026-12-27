@@ -13,7 +13,13 @@ import "../../styles/productTour.css";
  * the stage renders the active capture large. The stage opens a keyboard
  * dismissible lightbox so authentic UI detail can be inspected at full size.
  */
-export function ProductTour({ language = "zh" }: { language?: ProductLanguage }) {
+export function ProductTour({
+  language = "zh",
+  theme = "dark",
+}: {
+  language?: ProductLanguage;
+  theme?: "dark" | "light";
+}) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const titleId = useId();
@@ -24,13 +30,14 @@ export function ProductTour({ language = "zh" }: { language?: ProductLanguage })
   const total = PRODUCT_SCREENSHOTS.length;
   const labels = PRODUCT_PAGE_COPY[language].tour;
   const screenshotCopy = PRODUCT_PAGE_COPY[language].tourScreenshotCopy;
+  const lightCaptures = theme === "light";
   const shots = PRODUCT_SCREENSHOTS.map((shot) => {
     const localized = screenshotCopy[shot.id as keyof typeof screenshotCopy] ?? screenshotCopy["realtime-click"];
     return {
       id: shot.id,
       tone: shot.tone,
-      src: shot.src,
-      thumb: shot.thumb,
+      src: lightCaptures ? shot.srcLight : shot.src,
+      thumb: lightCaptures ? shot.thumbLight : shot.thumb,
       ...localized,
     };
   });

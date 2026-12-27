@@ -22,6 +22,8 @@ test("the product tour carries every feature capture and its optimized assets", 
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(new Set(PRODUCT_SCREENSHOTS.map((shot) => shot.src)).size, PRODUCT_SCREENSHOTS.length);
   assert.equal(new Set(PRODUCT_SCREENSHOTS.map((shot) => shot.thumb)).size, PRODUCT_SCREENSHOTS.length);
+  assert.equal(new Set(PRODUCT_SCREENSHOTS.map((shot) => shot.srcLight)).size, PRODUCT_SCREENSHOTS.length);
+  assert.equal(new Set(PRODUCT_SCREENSHOTS.map((shot) => shot.thumbLight)).size, PRODUCT_SCREENSHOTS.length);
 
   for (const shot of PRODUCT_SCREENSHOTS) {
     assert.ok(shot.title.length >= 4, `${shot.id} needs a title`);
@@ -31,7 +33,9 @@ test("the product tour carries every feature capture and its optimized assets", 
     assert.ok(shot.points.length >= 2, `${shot.id} should list feature highlights`);
     assert.ok(shot.tag.length >= 5, `${shot.id} needs a category tag`);
 
-    for (const asset of [shot.src, shot.thumb]) {
+    assert.notEqual(shot.srcLight, shot.src, `${shot.id} needs a distinct light-theme capture`);
+    assert.notEqual(shot.thumbLight, shot.thumb, `${shot.id} needs a distinct light-theme thumbnail`);
+    for (const asset of [shot.src, shot.thumb, shot.srcLight, shot.thumbLight]) {
       assert.match(asset, /^\/showcase\/[a-z0-9-]+\.webp$/);
       const file = join(publicRoot, asset.replace(/^\//, ""));
       assert.ok(existsSync(file), `missing gallery asset: ${asset}`);
@@ -96,7 +100,7 @@ test("the product page mounts the tour and keeps every destination addressable",
   const tourCss = readFileSync(join(dashboardRoot, "src", "styles", "productTour.css"), "utf8");
   const tour = readFileSync(join(dashboardRoot, "src", "components", "home", "ProductTour.tsx"), "utf8");
   assert.match(homePage, /import \{ ProductTour \} from "@\/components\/home\/ProductTour"/);
-  assert.match(homePage, /<ProductTour language=\{language\} \/>/);
+  assert.match(homePage, /<ProductTour language=\{language\} theme=\{theme\} \/>/);
   assert.match(homePage, /import "\.\.\/styles\/homeRedesign\.css"/);
   assert.match(homePage, /id="home-showcase"/);
   assert.equal(PRODUCT_PAGE_COPY.zh.navLabels[1], "产品实景");
@@ -105,6 +109,10 @@ test("the product page mounts the tour and keeps every destination addressable",
   assert.match(tour, /PRODUCT_PAGE_COPY\[language\]\.tourScreenshotCopy/);
   assert.match(tour, /pt-lang-\$\{language\}/);
   assert.match(tour, /labels\.railTitle/);
+  assert.match(tour, /theme\?: "dark" \| "light"/);
+  assert.match(tour, /const lightCaptures = theme === "light";/);
+  assert.match(tour, /src: lightCaptures \? shot\.srcLight : shot\.src,/);
+  assert.match(tour, /thumb: lightCaptures \? shot\.thumbLight : shot\.thumb,/);
   assert.match(homeCss, /\.home-page \.home-agent-mode-grid \{[\s\S]*?grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/);
   assert.match(tourCss, /\.pt-rail \{[\s\S]*?flex: 1 1 auto/);
   assert.match(tourCss, /prefers-reduced-motion: reduce/);

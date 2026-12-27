@@ -557,7 +557,7 @@ export default function HomePage() {
               </div>
             </div>
           </div>
-          <ProductTour language={language} />
+          <ProductTour language={language} theme={theme} />
         </section>
 
         <section className="home-section" id="home-agent-modes" aria-labelledby="agent-modes-title">

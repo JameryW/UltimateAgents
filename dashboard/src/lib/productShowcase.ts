@@ -4,7 +4,9 @@
  * `dashboard/public/showcase` as optimized WebP assets. The captures come from
  * the actual Dashboard surfaces (realtime studio, login flow, command center)
  * and are intentionally kept in one data module so the page renders all of
- * them without hand-written markup or hard-coded counts.
+ * them without hand-written markup or hard-coded counts. Each entry carries
+ * paired dark- and light-theme captures from the same live build; ProductTour
+ * swaps the stage, rail thumbnails and lightbox together when the theme changes.
  */
 
 export type ShowcaseTone = "mint" | "blue" | "amber" | "violet" | "rose" | "teal";
@@ -19,6 +21,9 @@ export interface ProductScreenshot {
   points: readonly string[];
   src: string;
   thumb: string;
+  /** Matching capture from the light-theme interface; selected when the product page is light. */
+  srcLight: string;
+  thumbLight: string;
   alt: string;
 }
 
@@ -34,6 +39,8 @@ export const PRODUCT_SCREENSHOTS: readonly ProductScreenshot[] = [
     points: ["边界框 + 像素叠加", "STIME 帧时间引用", "本地推理约 0.7–1.2 秒"],
     src: "/showcase/realtime-decision-studio.webp",
     thumb: "/showcase/realtime-decision-studio-thumb.webp",
+    srcLight: "/showcase/realtime-decision-studio-light.webp",
+    thumbLight: "/showcase/realtime-decision-studio-light-thumb.webp",
     alt: "实时决策工作台：点击外观按钮后显示目标边界框、点击落点与 computer.move、computer.click 命令链",
   },
   {
@@ -47,6 +54,8 @@ export const PRODUCT_SCREENSHOTS: readonly ProductScreenshot[] = [
     points: ["目标置信度 1%", "确定性不产生点击", "阈值 0.25 / 0.15"],
     src: "/showcase/realtime-decision-studio-guard.webp",
     thumb: "/showcase/realtime-decision-studio-guard-thumb.webp",
+    srcLight: "/showcase/realtime-decision-studio-guard-light.webp",
+    thumbLight: "/showcase/realtime-decision-studio-guard-light-thumb.webp",
     alt: "安全降级界面：低置信的近邻目标被标为“守卫 1%”，命令链只包含 computer.label，没有鼠标动作",
   },
   {
@@ -60,6 +69,8 @@ export const PRODUCT_SCREENSHOTS: readonly ProductScreenshot[] = [
     points: ["HMAC 签名会话", "默认 12 小时有效", "REST / gRPC 令牌分离"],
     src: "/showcase/dashboard-login.webp",
     thumb: "/showcase/dashboard-login-thumb.webp",
+    srcLight: "/showcase/dashboard-login-light.webp",
+    thumbLight: "/showcase/dashboard-login-light-thumb.webp",
     alt: "运营面板操作员登录页：左侧产品介绍，右侧用户名和密码输入框及进入控制台按钮",
   },
   {
@@ -73,6 +84,8 @@ export const PRODUCT_SCREENSHOTS: readonly ProductScreenshot[] = [
     points: ["不区分哪一项错误", "常量时间校验", "失败后仍停留在登录页"],
     src: "/showcase/dashboard-login-error.webp",
     thumb: "/showcase/dashboard-login-error-thumb.webp",
+    srcLight: "/showcase/dashboard-login-error-light.webp",
+    thumbLight: "/showcase/dashboard-login-error-light-thumb.webp",
     alt: "登录失败状态：输入框边框变为警示色，下方显示用户名或密码错误的通用提示",
   },
   {
@@ -86,6 +99,8 @@ export const PRODUCT_SCREENSHOTS: readonly ProductScreenshot[] = [
     points: ["实时 DAG 与队列", "WatchTask 事件流", "暂停 / 恢复 / 审批"],
     src: "/showcase/dashboard-overview.webp",
     thumb: "/showcase/dashboard-overview-thumb.webp",
+    srcLight: "/showcase/dashboard-overview-light.webp",
+    thumbLight: "/showcase/dashboard-overview-light-thumb.webp",
     alt: "操作指挥台概览：网关、调度、工作节点与会话日志组成的执行流程图",
   },
 ] as const;

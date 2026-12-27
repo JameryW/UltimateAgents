@@ -36,6 +36,8 @@ Operations dashboard `#/dashboard`
 
 ![Light theme capability cards with tone-tinted surfaces and multi-hue accents](../docs/screenshots/product-overview-light-capabilities.png)
 
+![Theme-aware product gallery showing light-theme real interface captures inside the dark device frame](../docs/screenshots/product-overview-light-gallery.png)
+
 The `/` product page was refreshed with a tighter editorial rhythm and a
 real-screenshot tour directly below the hero and metrics:
 
@@ -113,6 +115,16 @@ real-screenshot tour directly below the hero and metrics:
   Every new animation and hover transform is disabled under
   `prefers-reduced-motion: reduce`; dark mode receives the same richer accents
   at lower luminance.
+- **Theme-aware screenshot tour**: all five gallery entries now carry paired
+  dark and light captures of the same live product surfaces, stored as
+  optimized WebP files plus 560px rail thumbnails under `public/showcase/`.
+  Switching the product theme swaps the large stage, every rail thumbnail and
+  the full-screen lightbox capture together (with the dark browser-chrome
+  frame staying as the device showcase). Captures were refreshed from the
+  current build: real-time click grounding and guarded fallback both from the
+  live local gateway + Valen decision service, operator login and error
+  feedback from the current light/dark UI, and the production command center
+  with its live connection status and multi-hue ambient theme.
 - Supporting CSS lives in `src/styles/productTour.css` and
   `src/styles/homeRedesign.css` (loaded with the product route), plus the
   theme layer in `src/styles/homeTheme.css`, keeping the shared
