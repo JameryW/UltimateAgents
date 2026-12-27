@@ -262,13 +262,25 @@ changes against `/dashboard/api/enterprise/*`.
   scopes, one-time temporary password panel, reset password, revoke sessions,
   built-in/custom role cards, custom-role editor with permission checkboxes
   disabled when the actor lacks that permission, second-click role deletion,
-  and newest-first audit table with outcome filtering/pagination. The server
+  and newest-first audit table with outcome filtering/pagination. An **Active
+  sessions** table lists the durable per-device registry (display name, user id,
+  truncated sanitized User-Agent, client IP, issue/expiry, current-browser
+  badge); administrators and users can revoke a single other device without
+  resetting credentials or logging out siblings (`GET /access/sessions`,
+  `DELETE /access/sessions/{id}`). Opening a user/role editor scrolls it into
+  view and focuses the first enabled input; Escape closes; reset/created
+  one-time-password notices are focused and scrolled into view. The server
   enforces anti-escalation and self-lockout rules; the UI mirrors them.
 - **Knowledge management** (`EnterpriseKnowledgePanel.tsx`): status counters,
   a published-only retrieval lab, project/status/text filters, entry list,
   Markdown/plain-text editor, submit/approve/reject/withdraw/publish actions,
   archive with reason, restore, delete unpublished draft, historical revision
-  picker and read-only preview. The same panel is rendered read-only for a
+  picker, read-only preview and a bounded **line-level revision diff** against
+  the current working revision (LCS with prefix/suffix trimming, at most 400k
+  DP cells / 5k lines, added/removed counts, old/new line numbers, two-line
+  context and collapsed unchanged runs, clear fallback for oversized bodies).
+  Selecting an entry or historical version brings the detail pane into view;
+  entering edit mode focuses the first editable field. The same panel is rendered read-only for a
   viewer: drafts return 404 and unpublished controls are absent. Content is
   always rendered as text in `<pre>`, never as HTML.
 - **Directory sessions** carry `uce1.…` tokens and are explicitly REST-only.
@@ -276,8 +288,11 @@ changes against `/dashboard/api/enterprise/*`.
   `useAuth` disables Gateway refresh/capability for them, and `App` leaves both
   gRPC hooks and fetchInitial gRPC calls disabled so the browser makes zero
   Gateway requests. The owner account continues to use signed `ugw1.…`
-  capabilities. Managed logout revokes the user's generation immediately;
-  `/auth/gateway-token` returns `gateway_capability_owner_only`.
+  capabilities. Managed logout removes only the presented registered session
+  through `enterprise_sessions`, leaving sibling devices signed in;
+  password/disable/all-session actions still rotate the generation and clear
+  every registered session. `/auth/gateway-token` returns
+  `gateway_capability_owner_only`.
 - **Backend integration** lives in `python/ultimate_agents/enterprise/`
   (`access.py`, `knowledge.py`, `base.py`, `route_policy.py`) and
   `python/ultimate_agents/dashboard/enterprise_api.py`; only a small lazy
@@ -286,6 +301,10 @@ changes against `/dashboard/api/enterprise/*`.
   sessions; authorization uses the 16-permission catalog, project-scoped
   `knowledge.*` grants, service-level anti-escalation and a default-deny route
   map for directory users. All records stay in the existing `RuntimeState`.
+  Durable sessions are keyed `<username>:<jti>`; `RuntimeState.delete` adds
+  exact namespace/key physical removal with optional expected-version guard,
+  used for roles, unpublished drafts (revalidated before a version-guarded
+  delete) and per-device sessions instead of tombstones.
 - **Knowledge lifecycle** supports independent four-eyes review (authors cannot
   review their own revision; rejections require a note), optimistic revision
   conflicts, published vN staying live while vN+1 is drafted/reviewed, archive

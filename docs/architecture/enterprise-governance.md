@@ -52,16 +52,29 @@ plaintext passwords and bearer tokens are never returned by user/audit reads.
 The existing per-client login failure limiter applies to owner and directory
 attempts alike, with the same generic `Invalid username or password` failure.
 
-Every directory token carries the user's `session_version` generation. Changing a
-password, resetting it, revoking sessions, logging out or disabling an account
-increments the generation; every earlier token fails on its next request.
-Re-enabling an account does not revive old tokens. Role edits take effect on the
-next request because effective grants are resolved from the current directory
-record on each verification. Tokens also expire at
-`DASHBOARD_SESSION_TTL_SECONDS` (clamped 5 minutes–7 days, default 12 hours), and
-the signing key is bound to the environment password so rotating it invalidates
-all sessions. `POST /dashboard/api/auth/logout` for `uce1.…` tokens bumps that
-user's generation; owner/static logout keeps using the existing revocation store.
+Every directory token carries the user's `session_version` generation **and** a
+random `jti`. Each successful login (and self-service password rotation) also
+stores a durable session record under `enterprise_sessions` containing the jti,
+subject, generation, issue/expiry times and a bounded, control-character-free
+User-Agent / client-host label. Verification requires signature, unexpired TTL,
+active account, matching generation **and** the registered live session record;
+a missing record is invalid, so revoked tokens cannot be replayed. Tokens also
+expire at `DASHBOARD_SESSION_TTL_SECONDS` (clamped 5 minutes–7 days, default 12
+hours), and the signing key is bound to the environment password so rotating it
+invalidates all sessions.
+
+Changing a password, resetting it, revoking all sessions, or disabling an
+account increments the generation and removes that user's registered sessions;
+every earlier token fails immediately. Re-enabling an account does not revive
+old tokens. Role edits take effect on the next request because effective grants
+are resolved from the current directory record on each verification.
+`POST /dashboard/api/auth/logout` for a `uce1.…` token deletes **only that**
+session record, so another browser/device remains signed in; the generation is
+not bumped. Individual session revocation is also available to administrators,
+and to a user for their own other devices. Expired or generation-stale records
+are pruned during login/listing. Owner/static logout keeps using the existing
+revocation store. Existing directory tokens issued before the session registry
+was introduced are not accepted after upgrade and require a fresh login.
 
 > Boundary: Gateway gRPC-Web still authenticates the shared Gateway capability,
 > not per-user RBAC claims. Directory users therefore cannot operate gRPC-only
@@ -146,7 +159,7 @@ route is left unmapped.
 
 ## 4. Durable data model
 
-All records used the existing `RuntimeState` (PostgreSQL via `UC_DATABASE_URL` in
+All records use the existing `RuntimeState` (PostgreSQL via `UC_DATABASE_URL` in
 clusters, SQLite fallback). No second database and no schema migration were added.
 Namespaces:
 
@@ -154,10 +167,19 @@ Namespaces:
 | --- | --- | --- |
 | `enterprise_users` | canonical lowercase username | display/email, PBKDF2 hash, active flag, role bindings (`role_id`, `projects`), `session_version`, timestamps, last login |
 | `enterprise_roles` | `custom_<slug>_<hex>` | custom role name/description/permission whitelist and provenance |
+| `enterprise_sessions` | `<username>:<jti>` | live registered directory sessions (issue/expiry epoch, generation, sanitized device/source metadata) |
 | `enterprise_audit` | inverted-microsecond key + random id | append-only governance events, newest first under the existing ascending keyset query |
 | `enterprise_knowledge_entries` | `kb_<12 hex>` | one atomic knowledge entry including its bounded revision map |
 
 Runtime mutation uses `RuntimeState.mutate`, which locks/CAS-guards one record.
+`RuntimeState.delete` was added as the counterpart for exact namespace/key
+deletion with an optional `expected_version` guard (SQLite `BEGIN IMMEDIATE`,
+PostgreSQL row lock). Custom-role deletion and unpublished-draft deletion now
+physically remove their rows instead of leaving tombstones; session logout,
+per-device revocation and expired-session pruning use it too. Knowledge draft
+deletion re-checks the status and deletes with the version it validated, so a
+concurrent edit/status transition raises a conflict instead of deleting newer
+work. Legacy tombstones remain readable as absent for migration tolerance.
 Knowledge revisions live inside the entry record so status transition, revision
 creation, review metadata, publishing pointer and denormalised summary update in
 one transaction. The record is bounded by content limits (title 200, summary 600,
@@ -261,6 +283,8 @@ structured errors `{error:{code,message,...}}`.
 | `POST /access/users/{username}/reset-password` | `access.manage`; not self; optional supplied password or generated one-time temp; bumps generation |
 | `POST /access/users/{username}/revoke-sessions` | `access.manage` for other accounts; self-revocation allowed; bumps generation |
 | `POST /access/me/password` | self only; verifies current password, hashes new password, bumps generation, returns replacement session |
+| `GET /access/sessions` | `access.read`; newest-expiring live session registry with optional `username` filter and current-device marker |
+| `DELETE /access/sessions/{session_id}` | self for own devices, otherwise `access.manage` within actor authority; removes one session only |
 | `GET /access/roles` | `access.read`; built-in + custom roles, assignments, permission catalog |
 | `POST/PATCH/DELETE /access/roles[/{role_id}]` | `access.manage`; custom only for edit/delete; anti-escalation; delete refused while assigned |
 | `GET /access/audit` | `audit.read`; filterable newest-first keyset pages, redacted details |
@@ -280,18 +304,28 @@ numeric/locale-independent shortcut `G`) rendered full width without the
 operational command/advisor rails. It shows the current principal, effective
 permission count and an explicit REST-only RBAC notice for directory sessions.
 
-* **权限管控** tab: statistics; searchable/filterable user directory; create/edit
+* **权限管控** tab: statistics (including active registered sessions); searchable/filterable user directory; create/edit
   user editor with per-role project scopes (system-level roles locked to `*`);
   one-time temporary password panel with copy/close; reset password; revoke
-  sessions; built-in/custom role cards; custom role editor with permission
+  all sessions; an **Active sessions** table showing user, truncated/sanitized
+  User-Agent, source IP, issue and expiry times, current-browser marker and
+  single-device revoke for own/administrator sessions; built-in/custom role cards; custom role editor with permission
   checkboxes disabled when the current actor does not hold them; delete with
   second-click confirmation; audit table with result filter/pagination.
 * **知识库管理** tab: status statistics, retrieval lab, project/status/text
   filters, paginated entry list, create/edit Markdown-or-plain-text editor,
   lifecycle actions (submit, approve/reject with notes, withdraw, publish,
   archive with reason, restore, delete draft), read-only historical revision
-  preview, and reviewer duties/SOD guidance. All content is rendered as text in
+  preview, **line-level revision diff** (bounded LCS with added/removed counts,
+  old/new line numbers, collapsed unchanged runs and a large-document fallback),
+  and reviewer duties/SOD guidance. All content is rendered as text in
   a `<pre>` block; no `dangerouslySetInnerHTML`.
+* **Focus and scroll ergonomics**: opening a user or role editor scrolls it into
+  view and moves focus to the first editable field (Escape closes); one-time
+  password notices receive focus and scroll into the viewport; selecting an entry
+  or previewing a revision brings the detail/editor pane into view on narrow
+  layouts and after history navigation. Reduced-motion preference selects
+  instant rather than smooth scrolling.
 * Directory-user sessions hide controls they cannot use based on effective
   capabilities and the server remains authoritative. The browser stops all
   Gateway capability refresh and gRPC hook wiring for `uce1.…` tokens.
@@ -319,8 +353,8 @@ permission count and an explicit REST-only RBAC notice for directory sessions.
   deleting a user is intentionally replaced by deactivation for audit history.
 * Backups/HA: users, roles, audit and KB entries live in the same database as the
   rest of RuntimeState and follow its backup/HA model. `session_version` is
-  checked in shared storage on every request, so disabling a user/revoking
-  sessions works across Dashboard processes.
+  plus the per-session registry are checked in shared storage on every request,
+  so disabling a user/revoking sessions works across Dashboard processes.
 * Known boundaries (intentional): no external IdP/SAML/OIDC/MFA, no per-user
   Gateway gRPC capability, no WORM/HSM guarantee against a database
   superuser, no full-text/vector enterprise search ranking yet, and login failure
@@ -331,7 +365,9 @@ permission count and an explicit REST-only RBAC notice for directory sessions.
 
 * `tests/python/test_enterprise_access.py` — password hashing/policy, users,
   temporary credentials, role CRUD, scoped grants, anti-escalation, generation
-  invalidation, self-service and audit redaction/pagination.
+  invalidation, per-device session registry/revocation/pruning, self-service and
+  audit redaction/pagination. `tests/python/test_runtime_state.py` covers the
+  version-guarded exact delete primitive.
 * `tests/python/test_enterprise_knowledge.py` — full lifecycle, four-eyes review,
   optimistic concurrency, live published revision while draft is reviewed,
   archive/restore pointer semantics, project isolation, search and worker
@@ -342,5 +378,6 @@ permission count and an explicit REST-only RBAC notice for directory sessions.
 * `tests/python/test_enterprise_route_policy.py` — exact mappings and route-table
   coverage audit.
 * `dashboard/tests/enterpriseConsole.test.mjs` — managed-session browser storage,
-  REST-only transport guards, API client/Bearer header, panel actions, theme,
+  REST-only transport guards, API client/Bearer header, session-management and
+  revision-diff pure logic, focus hooks, panel actions, theme,
   focus, responsive and reduced-motion source guards.
