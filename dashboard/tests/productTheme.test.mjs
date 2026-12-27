@@ -10,18 +10,22 @@ test("product overview exposes a localized dark/light switch wired to the shared
   assert.match(home, /import "\.\.\/styles\/homeTheme\.css";/);
   assert.match(home, /const \{ theme, setTheme \} = useTheme\(\);/);
   assert.match(home, /<main className="home-page" data-language=\{language\} data-theme=\{theme\}>/);
-  assert.match(home, /zh: \{ group: "界面主题", dark: "暗色", light: "亮色", darkTitle: "暗色主题", lightTitle: "亮色主题" \}/);
-  assert.match(home, /en: \{ group: "Color theme", dark: "Dark", light: "Light", darkTitle: "Dark theme", lightTitle: "Light theme" \}/);
+  assert.match(home, /zh: \{ group: "界面主题", darkTitle: "暗色主题", lightTitle: "亮色主题" \}/);
+  assert.match(home, /en: \{ group: "Color theme", darkTitle: "Dark theme", lightTitle: "Light theme" \}/);
   assert.match(home, /<div className="home-theme-switch" role="group" aria-label=\{themeCopy\.group\}>/);
-  assert.match(home, /className=\{`home-theme-option \$\{theme === "dark" \? "is-active" : ""\}`\}[\s\S]*?aria-pressed=\{theme === "dark"\}[\s\S]*?title=\{themeCopy\.darkTitle\}[\s\S]*?onClick=\{\(\) => setTheme\("dark"\)\}/);
-  assert.match(home, /className=\{`home-theme-option \$\{theme === "light" \? "is-active" : ""\}`\}[\s\S]*?aria-pressed=\{theme === "light"\}[\s\S]*?title=\{themeCopy\.lightTitle\}[\s\S]*?onClick=\{\(\) => setTheme\("light"\)\}/);
+  assert.match(home, /className=\{`home-theme-option \$\{theme === "dark" \? "is-active" : ""\}`\}[\s\S]*?aria-pressed=\{theme === "dark"\}[\s\S]*?aria-label=\{themeCopy\.darkTitle\}[\s\S]*?title=\{themeCopy\.darkTitle\}[\s\S]*?onClick=\{\(\) => setTheme\("dark"\)\}[\s\S]*?<span aria-hidden="true">☾<\/span>\s*<\/button>/);
+  assert.match(home, /className=\{`home-theme-option \$\{theme === "light" \? "is-active" : ""\}`\}[\s\S]*?aria-pressed=\{theme === "light"\}[\s\S]*?aria-label=\{themeCopy\.lightTitle\}[\s\S]*?title=\{themeCopy\.lightTitle\}[\s\S]*?onClick=\{\(\) => setTheme\("light"\)\}[\s\S]*?<span aria-hidden="true">☀<\/span>\s*<\/button>/);
+  // Icon-only buttons: no visible 暗色/亮色 text nodes, labels stay accessible.
+  assert.doesNotMatch(home, /\{themeCopy\.dark\}|\{themeCopy\.light\}|<\/span>\s*暗色\s*<\/button>|<\/span>\s*亮色\s*<\/button>|<\/span>\{themeCopy\./);
   // Original dark theme remains the first/default state; useTheme defaults to dark.
   assert.match(css, /\.home-page \.home-theme-switch \{/);
-  assert.match(css, /\.home-page \.home-theme-option\.is-active \{ color: #07120f; background: var\(--home-mint\); \}/);
-  assert.match(css, /\.home-page \.home-theme-option,\s*\.home-page \.home-language-option \{ white-space: nowrap; \}/);
+  assert.match(css, /\.home-page \.home-theme-option \{[\s\S]*?width: 30px;[\s\S]*?height: 30px;[\s\S]*?border-radius: 999px;/);
+  assert.match(css, /\.home-page \.home-theme-option\.is-active \{ border-color: transparent; color: #07120f; background: var\(--home-mint\); \}/);
+  assert.match(css, /\.home-page \.home-language-option \{ white-space: nowrap; \}/);
   assert.match(css, /\.home-page \.home-brand \{ flex: none; \}/);
   assert.match(css, /\.home-page \.home-brand small \{ white-space: nowrap; \}/);
-  assert.match(css, /@media \(min-width: 701px\) \{\s*html\[lang="en"\] \.home-page \.home-nav-links \{ gap: 12px; \}/);
+  // Compact icon buttons free enough room that English nav keeps its normal gap.
+  assert.doesNotMatch(css, /html\[lang="en"\] \.home-page \.home-nav-links \{ gap: 12px; \}/);
 });
 
 test("light product palette is an original light treatment with all major sections covered", () => {

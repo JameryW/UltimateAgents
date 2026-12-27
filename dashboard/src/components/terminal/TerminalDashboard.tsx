@@ -1548,8 +1548,8 @@ export function TerminalDashboard({
         <div className="terminal-topbar-status"><i className={connected ? "online" : ""} />{connected ? "NATS" : "OFFLINE"}<small>{workers.total} workers</small><time>{formatClock(clock)}</time></div>
         <div className="terminal-topbar-connections"><ConnectionPill label="gRPC" state={grpcState} /><ConnectionPill label="Dash" state={dashGrpcState} /></div>
         <div className="terminal-theme-switch" role="group" aria-label="界面主题">
-          <button type="button" className={`terminal-theme-option${theme === "dark" ? " is-active" : ""}`} aria-pressed={theme === "dark"} onClick={() => chooseTheme("dark")} title="暗色主题"><span aria-hidden="true">☾</span>暗色</button>
-          <button type="button" className={`terminal-theme-option${theme === "light" ? " is-active" : ""}`} aria-pressed={theme === "light"} onClick={() => chooseTheme("light")} title="亮色主题"><span aria-hidden="true">☀</span>亮色</button>
+          <button type="button" className={`terminal-theme-option${theme === "dark" ? " is-active" : ""}`} aria-pressed={theme === "dark"} aria-label="暗色主题" onClick={() => chooseTheme("dark")} title="暗色主题"><span aria-hidden="true">☾</span></button>
+          <button type="button" className={`terminal-theme-option${theme === "light" ? " is-active" : ""}`} aria-pressed={theme === "light"} aria-label="亮色主题" onClick={() => chooseTheme("light")} title="亮色主题"><span aria-hidden="true">☀</span></button>
         </div>
         <button className="terminal-logout" onClick={onLogout} title="Logout">↪</button>
       </header>

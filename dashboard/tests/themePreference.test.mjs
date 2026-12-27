@@ -67,6 +67,8 @@ test("bootstrap and dashboard expose an explicit dark/light switch, not OS-drive
   assert.match(view, /aria-pressed=\{theme === "light"\}/);
   assert.match(view, /onClick=\{\(\) => chooseTheme\("dark"\)\}[^>]*title="暗色主题"/);
   assert.match(view, /onClick=\{\(\) => chooseTheme\("light"\)\}[^>]*title="亮色主题"/);
+  assert.doesNotMatch(view, /<\/span>(?:暗色|亮色)<\/button>/, "dashboard theme buttons should be icon-only");
+  assert.match(view, /aria-label="暗色主题"[^\n]*title="暗色主题"><span aria-hidden="true">☾<\/span><\/button>/);
   assert.doesNotMatch(view, /className="terminal-theme-toggle"/);
   assert.match(css, /\.terminal-app \.terminal-theme-switch\s*\{/);
   assert.match(css, /\.terminal-app \.terminal-theme-option\.is-active\s*\{/);

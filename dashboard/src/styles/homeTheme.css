@@ -5,53 +5,46 @@
    tour intentionally keeps its dark "device" surfaces in both themes so the
    real product captures remain the focal point. */
 
-/* Explicit segmented theme control (mirrors the language switch). */
+/* Explicit icon-only theme buttons (two compact circular controls). */
 .home-page .home-theme-switch {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid rgba(214, 232, 227, .13);
-  border-radius: 999px;
-  background: rgba(8, 15, 21, .55);
+  gap: 5px;
 }
 
 .home-page .home-theme-option {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 6px 9px;
-  border: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid rgba(214, 232, 227, .14);
   border-radius: 999px;
-  background: transparent;
+  background: rgba(8, 15, 21, .55);
   color: #81999d;
-  font-family: var(--home-ui-font);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 14px;
   line-height: 1;
-  letter-spacing: .02em;
-  white-space: nowrap;
   cursor: pointer;
-  transition: color .2s ease, background .2s ease, box-shadow .2s ease;
+  transition: color .2s ease, background .2s ease, border-color .2s ease, box-shadow .2s ease, transform .18s ease;
 }
 
-.home-page .home-theme-option > span[aria-hidden] { font-size: 13px; font-weight: 400; line-height: 1; }
-.home-page .home-theme-option,
+.home-page .home-theme-option > span[aria-hidden] { font-size: 14px; font-weight: 400; line-height: 1; }
 .home-page .home-language-option { white-space: nowrap; }
-.home-page .home-theme-option:hover { color: #e0efeb; }
-.home-page .home-theme-option.is-active { color: #07120f; background: var(--home-mint); }
+.home-page .home-theme-option:hover {
+  border-color: rgba(139, 240, 204, .3);
+  background: rgba(20, 34, 42, .85);
+  color: #e0efeb;
+  transform: translateY(-1px);
+}
+.home-page .home-theme-option.is-active { border-color: transparent; color: #07120f; background: var(--home-mint); }
 .home-page .home-theme-option:focus-visible { outline: 1px solid var(--home-mint); outline-offset: 2px; }
 
 /* Keep the brand lockup on one line and give the longer English labels room
    for the added theme switch at desktop widths. */
 .home-page .home-brand { flex: none; }
 .home-page .home-brand small { white-space: nowrap; }
-@media (min-width: 701px) {
-  html[lang="en"] .home-page .home-nav-links { gap: 12px; }
-}
-
 /* ══ Light theme ═══════════════════════════════════════════════════════════ */
 .home-page[data-theme="light"] {
   --home-mint: #0d7660;
@@ -100,19 +93,32 @@
 .home-page[data-theme="light"] .home-inline-link span { color: #0d7660; }
 .home-page[data-theme="light"] .home-nav-link::after { background: linear-gradient(90deg, transparent, #0e7b66, transparent); }
 .home-page[data-theme="light"] .home-scroll-progress { background: linear-gradient(90deg, rgba(13, 118, 96, .22), #0d7660); }
-.home-page[data-theme="light"] .home-language-switch,
-.home-page[data-theme="light"] .home-theme-switch {
+.home-page[data-theme="light"] .home-language-switch {
   border-color: rgba(19, 67, 64, .16);
   background: rgba(255, 255, 255, .66);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8);
 }
-.home-page[data-theme="light"] .home-language-option,
-.home-page[data-theme="light"] .home-theme-option { color: #4d6b71; }
-.home-page[data-theme="light"] .home-language-option:hover,
-.home-page[data-theme="light"] .home-theme-option:hover { color: #10262a; }
-.home-page[data-theme="light"] .home-language-option.is-active,
-.home-page[data-theme="light"] .home-theme-option.is-active { color: #f5fffb; background: #0e7661; box-shadow: 0 3px 10px rgba(13, 118, 96, .2); }
-.home-page[data-theme="light"] .home-language-option:focus-visible,
+.home-page[data-theme="light"] .home-language-option { color: #4d6b71; }
+.home-page[data-theme="light"] .home-language-option:hover { color: #10262a; }
+.home-page[data-theme="light"] .home-language-option.is-active { color: #f5fffb; background: #0e7661; box-shadow: 0 3px 10px rgba(13, 118, 96, .2); }
+.home-page[data-theme="light"] .home-language-option:focus-visible { outline-color: #0d7660; }
+.home-page[data-theme="light"] .home-theme-option {
+  border-color: rgba(19, 67, 64, .16);
+  background: rgba(255, 255, 255, .66);
+  color: #4d6b71;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .8);
+}
+.home-page[data-theme="light"] .home-theme-option:hover {
+  border-color: rgba(13, 118, 96, .34);
+  background: #fff;
+  color: #10262a;
+}
+.home-page[data-theme="light"] .home-theme-option.is-active {
+  border-color: transparent;
+  background: linear-gradient(135deg, #0e8068, #176b9a);
+  color: #f5fffb;
+  box-shadow: 0 4px 14px rgba(13, 118, 96, .22);
+}
 .home-page[data-theme="light"] .home-theme-option:focus-visible { outline-color: #0d7660; }
 
 /* Hero ------------------------------------------------------------------ */
@@ -430,8 +436,9 @@
   .home-page .home-language-switch { grid-area: lang; justify-self: end; }
   .home-page .home-theme-switch { grid-area: theme; justify-self: end; }
   .home-page .home-language-option { min-width: 29px; padding: 5px 7px; font-size: 11px; }
-  .home-page .home-theme-option { gap: 3px; padding: 5px 8px; font-size: 11px; }
-  .home-page .home-theme-option > span[aria-hidden] { font-size: 12px; }
+  .home-page .home-theme-switch { gap: 4px; }
+  .home-page .home-theme-option { width: 28px; height: 28px; padding: 0; font-size: 13px; }
+  .home-page .home-theme-option > span[aria-hidden] { font-size: 13px; }
   .home-page .home-nav-right .home-language-switch { margin-left: 0; }
 }
 
@@ -440,8 +447,9 @@
   .home-page .home-brand { gap: 6px; }
   .home-page .home-brand strong { font-size: 13px; }
   .home-page .home-language-option { padding: 5px 6px; font-size: 10.5px; }
-  .home-page .home-theme-option { gap: 2px; padding: 5px 6px; font-size: 10.5px; }
-  .home-page .home-theme-option > span[aria-hidden] { font-size: 11px; }
+  .home-page .home-theme-switch { gap: 3px; }
+  .home-page .home-theme-option { width: 26px; height: 26px; padding: 0; font-size: 12px; }
+  .home-page .home-theme-option > span[aria-hidden] { font-size: 12px; }
 }
 
 @media (max-width: 340px) {
@@ -450,4 +458,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .home-page .home-theme-option { transition: none; }
+  .home-page .home-theme-option:hover { transform: none; }
 }

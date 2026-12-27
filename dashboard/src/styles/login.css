@@ -901,50 +901,50 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 5px;
   height: 32px;
   margin-left: auto;
-  padding: 2px;
-  border: 1px solid var(--uc-login-line);
-  border-radius: 8px;
-  background: rgba(4, 12, 17, .35);
+  padding: 0;
 }
 
 /* The brandline names/logo grid rule also targets every direct child <div>;
-   keep the segmented control as a horizontal inline-flex row. */
+   keep the icon buttons as a horizontal inline-flex row. */
 .uc-login .uc-login-brandline > .uc-login-theme-switch {
   display: inline-flex;
   flex-direction: row;
   align-items: center;
-  gap: 2px;
+  gap: 5px;
 }
 
 .uc-login-theme-switch button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--uc-login-line);
+  border-radius: 999px;
+  background: rgba(4, 12, 17, .35);
   color: var(--uc-login-muted);
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
-  font-weight: 500;
+  font-size: 14px;
   line-height: 1;
-  white-space: nowrap;
-  transition: color .16s ease, background .16s ease, border-color .16s ease;
+  transition: color .16s ease, background .16s ease, border-color .16s ease, box-shadow .16s ease;
 }
 
-.uc-login-theme-switch button > span { font-size: 13px; line-height: 1; }
-.uc-login-theme-switch button:hover { color: var(--uc-login-text); background: rgba(131, 233, 141, .07); }
+.uc-login-theme-switch button > span { font-size: 14px; line-height: 1; }
+.uc-login-theme-switch button:hover {
+  border-color: rgba(131, 233, 141, .34);
+  background: rgba(131, 233, 141, .1);
+  color: var(--uc-login-text);
+}
 .uc-login-theme-switch button.is-active {
-  border-color: rgba(131, 233, 141, .38);
-  background: linear-gradient(180deg, rgba(131, 233, 141, .16), rgba(131, 233, 141, .08));
+  border-color: transparent;
+  background: linear-gradient(135deg, rgba(131, 233, 141, .24), rgba(121, 215, 242, .16));
   color: #e9f4f2;
+  box-shadow: 0 0 14px rgba(131, 233, 141, .12);
 }
 .uc-login-theme-switch button.is-active > span { color: var(--uc-login-mint); }
 
@@ -1101,21 +1101,29 @@
 .uc-login[data-theme="light"] .uc-login-caption i { color: #839da4; }
 .uc-login[data-theme="light"] button:focus-visible { outline-color: var(--uc-login-blue); }
 
-.uc-login[data-theme="light"] .uc-login-theme-switch { background: rgba(255, 255, 255, .55); }
-.uc-login[data-theme="light"] .uc-login-theme-switch button:hover { background: rgba(20, 120, 75, .07); }
-.uc-login[data-theme="light"] .uc-login-theme-switch button.is-active {
-  border-color: rgba(20, 120, 75, .32);
-  background: linear-gradient(180deg, #e6f4ed, #d7ece2);
-  color: #163d2e;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6);
+.uc-login[data-theme="light"] .uc-login-theme-switch button {
+  border-color: var(--uc-login-line);
+  background: rgba(255, 255, 255, .66);
+  color: #4d6b71;
 }
-.uc-login[data-theme="light"] .uc-login-theme-switch button.is-active > span { color: var(--uc-login-mint); }
+.uc-login[data-theme="light"] .uc-login-theme-switch button:hover {
+  border-color: rgba(20, 120, 75, .32);
+  background: #fff;
+  color: var(--uc-login-text);
+}
+.uc-login[data-theme="light"] .uc-login-theme-switch button.is-active {
+  border-color: transparent;
+  background: linear-gradient(135deg, #0e8068, #176b9a);
+  color: #f5fffb;
+  box-shadow: 0 4px 12px rgba(13, 118, 96, .22);
+}
+.uc-login[data-theme="light"] .uc-login-theme-switch button.is-active > span { color: #f5fffb; }
 
 @media (max-width: 480px) {
-  .uc-login-theme-switch { height: 30px; padding: 2px; gap: 1px; border-radius: 7px; }
-  .uc-login .uc-login-brandline > .uc-login-theme-switch { gap: 1px; }
-  .uc-login-theme-switch button { height: 24px; gap: 3px; padding: 0 6px; border-radius: 5px; font-size: 10px; }
-  .uc-login-theme-switch button > span { font-size: 12px; }
+  .uc-login-theme-switch { height: 30px; padding: 0; gap: 4px; }
+  .uc-login .uc-login-brandline > .uc-login-theme-switch { gap: 4px; }
+  .uc-login-theme-switch button { width: 26px; height: 26px; padding: 0; border-radius: 999px; font-size: 12px; }
+  .uc-login-theme-switch button > span { font-size: 13px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

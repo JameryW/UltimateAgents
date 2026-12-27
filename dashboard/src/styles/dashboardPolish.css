@@ -27,30 +27,26 @@
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 5px;
   height: 36px;
-  padding: 3px;
-  border: 1px solid var(--terminal-border);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--terminal-surface) 62%, transparent);
+  padding: 0;
 }
 
 .terminal-app .terminal-theme-option {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--terminal-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--terminal-surface) 62%, transparent);
   color: var(--terminal-muted);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 1;
-  white-space: nowrap;
   cursor: pointer;
   transition: color .18s ease, background .18s ease, border-color .18s ease, box-shadow .18s ease;
 }
@@ -62,12 +58,13 @@
 }
 
 .terminal-app .terminal-theme-option:hover {
+  border-color: color-mix(in srgb, var(--terminal-green) 34%, transparent);
   background: color-mix(in srgb, var(--terminal-green) 7%, transparent);
   color: var(--terminal-text);
 }
 
 .terminal-app .terminal-theme-option.is-active {
-  border-color: color-mix(in srgb, var(--terminal-green) 38%, transparent);
+  border-color: color-mix(in srgb, var(--terminal-green) 42%, transparent);
   background: linear-gradient(180deg, color-mix(in srgb, var(--terminal-green) 14%, transparent), color-mix(in srgb, var(--terminal-green) 7%, transparent));
   color: var(--terminal-text);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05);
@@ -437,32 +434,32 @@
   }
 
   .terminal-app .terminal-theme-switch {
-    gap: 1px;
+    gap: 4px;
     height: 30px;
     margin-left: 2px;
-    padding: 2px;
-    border-radius: 7px;
+    padding: 0;
   }
 
   .terminal-app .terminal-theme-option {
-    gap: 3px;
-    height: 24px;
-    padding: 0 7px;
-    border-radius: 5px;
-    font-size: 10px;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: 999px;
+    font-size: 12px;
   }
 
-  .terminal-app .terminal-theme-option > span { font-size: 12px; }
+  .terminal-app .terminal-theme-option > span { font-size: 13px; }
 }
 
 @media (max-width: 360px) {
   .terminal-app .terminal-theme-option {
-    gap: 2px;
-    padding: 0 5px;
-    font-size: 9px;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    font-size: 11px;
   }
 
-  .terminal-app .terminal-theme-option > span { font-size: 11px; }
+  .terminal-app .terminal-theme-option > span { font-size: 12px; }
 }
 
 /* ── Tasks & Workers panels: match the polished shell ───────────────────── */

@@ -80,19 +80,21 @@ export function LoginScreen({ onLogin, loginError, theme = "dark", onSetTheme }:
                   type="button"
                   className={theme === "dark" ? "is-active" : ""}
                   aria-pressed={theme === "dark"}
+                  aria-label="暗色主题"
                   title="暗色主题"
                   onClick={() => onSetTheme?.("dark")}
                 >
-                  <span aria-hidden="true">☾</span>暗色
+                  <span aria-hidden="true">☾</span>
                 </button>
                 <button
                   type="button"
                   className={theme === "light" ? "is-active" : ""}
                   aria-pressed={theme === "light"}
+                  aria-label="亮色主题"
                   title="亮色主题"
                   onClick={() => onSetTheme?.("light")}
                 >
-                  <span aria-hidden="true">☀</span>亮色
+                  <span aria-hidden="true">☀</span>
                 </button>
               </div>
             </div>

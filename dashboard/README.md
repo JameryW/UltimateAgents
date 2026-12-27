@@ -84,9 +84,11 @@ real-screenshot tour directly below the hero and metrics:
   the last 11px labels were nudged up, and the footer gained a localised
   **Back to top** anchor. Sign-in gallery captures were regenerated with the
   new `UA` mark.
-- **Dark / light theme, dark by default**: the product header now carries an
-  explicit `☾ 暗色 / ☀ 亮色` segmented switch (localized to `Dark / Light` in
-  English) beside the language switch. It uses the shared `useTheme` hook and
+- **Dark / light theme, dark by default**: the product header now carries two
+  compact, icon-only circular buttons (`☾` dark / `☀` light) beside the
+  language switch, with no visible text labels; localized accessible names
+  (`暗色主题 / 亮色主题` or `Dark theme / Light theme`) and tooltips preserve
+  clarity for screen readers and hover. They use the shared `useTheme` hook and
   `uc_dashboard_theme` key, so the choice persists across reloads and carries
   between the product home, sign-in screen and operations dashboard. First
   visits always start dark regardless of OS preference. The light theme is an
@@ -176,9 +178,10 @@ terminal/command-center aesthetic:
   the other views; Tailwind 10–11px micro labels are raised to 12–12.5px,
   and `text-xs` supporting copy to 13px. Restricted/offline states remain
   explicit (Offline badge, "unavailable" wording) instead of looking empty.
-- **Dark / light switch, dark by default**: the topbar carries an explicit
-  two-option `☾ 暗色 / ☀ 亮色` segmented control (`aria-pressed` state, visible
-  on desktop, tablet and phone; compact at `≤360px`). A first visit always
+- **Dark / light switch, dark by default**: the topbar carries two compact
+  icon-only circular buttons (`☾` / `☀`) with localized `aria-label` /
+  `title` and `aria-pressed` state, visible on desktop, tablet and phone
+  (compact at `≤360px`), with no visible text labels. A first visit always
   starts in dark mode regardless of the operating system's
   `prefers-color-scheme`; only an explicit choice switches the theme and is
   persisted under `uc_dashboard_theme`. The preference is applied before
@@ -216,8 +219,9 @@ terminal/command-center aesthetic:
   inputs, 49px inputs and submit button, 12px error copy and 11.5px security
   note. Responsive refinements at 1160px, 880px and 480px keep the form within
   a 390×844 phone viewport and preserve the compact mobile brand header.
-  The brandline now also carries the same explicit `☾ 暗色 / ☀ 亮色` switch
-  (`aria-pressed`, 11px labels / compact 10px on phones): a first visit shows
+  The brandline now also carries the same two icon-only circular buttons
+  (`☾` / `☀`, `aria-pressed`, localized `aria-label` / tooltip, no visible
+  text): a first visit shows
   the dark sign-in surface even when the OS prefers light; an explicit choice
   persists under `uc_dashboard_theme` and carries straight into the dashboard
   after login. The light sign-in palette is complete — pale gridded brand

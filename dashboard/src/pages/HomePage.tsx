@@ -45,8 +45,8 @@ import {
 const SHOWCASE_HREF = "#home-showcase";
 
 const PRODUCT_THEME_COPY = {
-  zh: { group: "界面主题", dark: "暗色", light: "亮色", darkTitle: "暗色主题", lightTitle: "亮色主题" },
-  en: { group: "Color theme", dark: "Dark", light: "Light", darkTitle: "Dark theme", lightTitle: "Light theme" },
+  zh: { group: "界面主题", darkTitle: "暗色主题", lightTitle: "亮色主题" },
+  en: { group: "Color theme", darkTitle: "Dark theme", lightTitle: "Light theme" },
 } as const;
 
 const NAV_SECTION_IDS = [
@@ -450,19 +450,21 @@ export default function HomePage() {
                   type="button"
                   className={`home-theme-option ${theme === "dark" ? "is-active" : ""}`}
                   aria-pressed={theme === "dark"}
+                  aria-label={themeCopy.darkTitle}
                   title={themeCopy.darkTitle}
                   onClick={() => setTheme("dark")}
                 >
-                  <span aria-hidden="true">☾</span>{themeCopy.dark}
+                  <span aria-hidden="true">☾</span>
                 </button>
                 <button
                   type="button"
                   className={`home-theme-option ${theme === "light" ? "is-active" : ""}`}
                   aria-pressed={theme === "light"}
+                  aria-label={themeCopy.lightTitle}
                   title={themeCopy.lightTitle}
                   onClick={() => setTheme("light")}
                 >
-                  <span aria-hidden="true">☀</span>{themeCopy.light}
+                  <span aria-hidden="true">☀</span>
                 </button>
               </div>
             </div>

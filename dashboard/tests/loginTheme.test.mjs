@@ -12,8 +12,9 @@ test("operator login defaults to dark and exposes an explicit dark/light switch"
     const dark = renderToStaticMarkup(React.createElement(LoginScreen, { onLogin: async () => true }));
     assert.match(dark, /class="uc-login" data-theme="dark"/);
     assert.match(dark, /class="uc-login-theme-switch" role="group" aria-label="界面主题"/);
-    assert.match(dark, /<button type="button" class="is-active" aria-pressed="true" title="暗色主题"[^>]*><span aria-hidden="true">☾<\/span>暗色<\/button>/);
-    assert.match(dark, /<button type="button" class="" aria-pressed="false" title="亮色主题"[^>]*><span aria-hidden="true">☀<\/span>亮色<\/button>/);
+    assert.match(dark, /<button type="button" class="is-active" aria-pressed="true" aria-label="暗色主题" title="暗色主题"><span aria-hidden="true">☾<\/span><\/button>/);
+    assert.match(dark, /<button type="button" class="" aria-pressed="false" aria-label="亮色主题" title="亮色主题"><span aria-hidden="true">☀<\/span><\/button>/);
+    assert.doesNotMatch(dark, /<\/span>(?:暗色|亮色)<\/button>/, "theme buttons should be icon-only");
 
     let chosen = null;
     const light = renderToStaticMarkup(React.createElement(LoginScreen, {
@@ -22,8 +23,8 @@ test("operator login defaults to dark and exposes an explicit dark/light switch"
       onSetTheme: (next) => { chosen = next; },
     }));
     assert.match(light, /class="uc-login" data-theme="light"/);
-    assert.match(light, /aria-pressed="true" title="亮色主题"/);
-    assert.match(light, /aria-pressed="false" title="暗色主题"/);
+    assert.match(light, /aria-pressed="true"[^>]*title="亮色主题"/);
+    assert.match(light, /aria-pressed="false"[^>]*title="暗色主题"/);
     assert.equal(chosen, null, "rendering does not change the preference");
   } finally {
     await vite.close();
